@@ -22,6 +22,8 @@ export interface Env {
   databasePath: string;
   /** The bot's personality file. */
   soulPath: string;
+  /** Whether details about people are noted and used. */
+  profilesOn: boolean;
   /** The `mlc` program for the command line. Absent: the bot has none, which is so with a remote MCP server. */
   mlcPath?: string;
   /** Absent: no MCP connection, so no `/spawn` or `/agents`. The command line works without it. */
@@ -65,7 +67,8 @@ const NO_GATEWAY_KEY =
   'AI_GATEWAY_API_KEY (or VERCEL_AI_GATEWAY_API_KEY) is not set. Put it in the .env file in the project root.';
 const BAD_OWNER_ID =
   'DISCORD_OWNER_ID is not a Discord user id (17 to 20 digits). In Discord, turn on Developer Mode, right-click your name and choose "Copy User ID".';
-const BOTH_CONNECTIONS = 'Set either MALACHITE_MCP_URL or MALACHITE_AGENT_ID, not both.';
+const BAD_PROFILES = 'PROFILES must be on or off.';
+const BOTH_CONNECTIONS ='Set either MALACHITE_MCP_URL or MALACHITE_AGENT_ID, not both.';
 const BAD_MCP_URL = 'MALACHITE_MCP_URL is not an http or https URL.';
 const INSECURE_MCP_URL = 'MALACHITE_MCP_URL must use https unless the server is on this machine (localhost).';
 const CREDENTIALS_IN_MCP_URL = 'MALACHITE_MCP_URL must not hold a user name or password. Use MALACHITE_MCP_TOKEN.';
@@ -89,6 +92,7 @@ const envSchema = z.object({
   }),
   databasePath: z.string().min(1),
   soulPath: z.string().min(1),
+  profilesOn: z.enum(['on', 'off'], BAD_PROFILES).transform((setting: 'on' | 'off'): boolean => setting === 'on'),
 });
 
 /** The host names that stay on the bot's own machine, as `URL` writes them. */
@@ -163,6 +167,7 @@ export function readEnv(env: NodeJS.ProcessEnv): Env {
     },
     databasePath: value(env, 'DATABASE_PATH') ?? DEFAULT_DATABASE_PATH,
     soulPath: value(env, 'SOUL_PATH') ?? DEFAULT_SOUL_PATH,
+    profilesOn: value(env, 'PROFILES')?.toLowerCase() ?? 'on',
   });
   const malachite = malachiteSettings(env);
   // The command line talks to the Malachite of this machine. With a remote MCP server that is only the same one

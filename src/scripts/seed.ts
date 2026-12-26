@@ -5,10 +5,13 @@ import { z } from 'zod';
 import { type Database, openDatabase } from '../database';
 import type { Prisma } from '../generated/prisma/client';
 import {
+  getAgentChannelCount,
   getAllowedUserCount,
   getChannelCount,
   getChannelSyncCount,
+  getCommandRegistrationCount,
   getDeletedMessageCount,
+  getLucyChannelCount,
   getMessageCount,
   getMessageFtsConfigCount,
   getMessageFtsCount,
@@ -27,7 +30,10 @@ import {
   getVocabFtsDocsizeCount,
   getVocabFtsIdxCount,
   recordProfileOptOut,
+  saveAgentChannel,
   saveAllowedUser,
+  saveCommandRegistration,
+  saveLucyChannel,
   saveProfile,
   saveProfileCursor,
 } from '../models';
@@ -46,12 +52,18 @@ const FIRST_MESSAGE = 1_100_000_000_000_000_000n;
 
 /** The number of rows of every model. */
 export interface SeedCounts {
+  /** Channels made for agents. */
+  readonly agent_channels: number;
+  /** Channels where the bot answers without a mention. */
+  readonly lucy_channels: number;
   /** People besides the owner who may use the bot. */
   readonly allowed_users: number;
   /** Recorded channels and threads. */
   readonly channels: number;
   /** Channels with a recorded history position. */
   readonly channel_sync: number;
+  /** Servers that were given the slash commands. */
+  readonly command_registrations: number;
   /** Ids kept so that deleted messages do not come back. */
   readonly deleted_messages: number;
   /** Stored messages. */
@@ -131,9 +143,12 @@ function exampleMessage(n: number, content: string, overrides: Partial<StoredMes
 
 async function countRows(database: Database): Promise<SeedCounts> {
   return database.run(async (db: Prisma.TransactionClient): Promise<SeedCounts> => ({
+    agent_channels: await getAgentChannelCount(db),
+    lucy_channels: await getLucyChannelCount(db),
     allowed_users: await getAllowedUserCount(db),
     channels: await getChannelCount(db),
     channel_sync: await getChannelSyncCount(db),
+    command_registrations: await getCommandRegistrationCount(db),
     deleted_messages: await getDeletedMessageCount(db),
     messages: await getMessageCount(db),
     messages_fts: await getMessageFtsCount(db),
@@ -188,6 +203,14 @@ export async function seedDatabase(database: Database): Promise<SeedCounts> {
   await new SpawnLog(database).add('example-agent', Date.UTC(2026, 0, 1));
   await database.transaction(async (db: Prisma.TransactionClient): Promise<void> => {
     const addedAt = Date.UTC(2026, 0, 1);
+    await saveAgentChannel(db, {
+      channelId: '900000000000000020',
+      guildId: GUILD_ID,
+      agentName: 'example-agent',
+      lastMessageId: null,
+    });
+    await saveLucyChannel(db, { guildId: GUILD_ID, channelId: '900000000000000021' });
+    await saveCommandRegistration(db, { guildId: GUILD_ID, digest: '0'.repeat(64), joinedAt: addedAt });
     await saveAllowedUser(db, { userId: '800000000000000002', level: 'member', addedAt });
     await saveProfile(db, { userId: '800000000000000001', updatedAt: addedAt, detailCount: 2 });
     await recordProfileOptOut(db, { userId: '800000000000000003', optedOutAt: addedAt });

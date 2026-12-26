@@ -94,6 +94,28 @@ export class AccessList {
   }
 
   /**
+   * The users who have a level, for showing them what takes it.
+   *
+   * @param needed The level it takes.
+   * @returns Their ids.
+   */
+  holders(needed: Level): string[] {
+    const listed = [...this.users.keys()].filter((userId: string): boolean => this.has(userId, needed));
+    return this.ownerId === undefined ? listed : [this.ownerId, ...listed];
+  }
+
+  /**
+   * Says what a user is told when something takes a higher level than theirs.
+   *
+   * @param userId The user.
+   * @param needed The level it takes.
+   * @returns The refusal, or undefined for someone who may.
+   */
+  refusal(userId: string, needed: Level): string | undefined {
+    return this.has(userId, needed) ? undefined : NEEDED[needed];
+  }
+
+  /**
    * Refuses whoever is below a level.
    *
    * @param userId The user.
@@ -101,7 +123,8 @@ export class AccessList {
    * @returns Nothing; throws a {@link Refusal} for who may not.
    */
   require(userId: string, needed: Level): void {
-    if (!this.has(userId, needed)) throw new Refusal(NEEDED[needed]);
+    const reason = this.refusal(userId, needed);
+    if (reason !== undefined) throw new Refusal(reason);
   }
 
   /**

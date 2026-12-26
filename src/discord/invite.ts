@@ -1,11 +1,16 @@
 import { PermissionFlagsBits } from 'seyfert';
 
-/** All the bot does: see channels, read their history and answer in them and in threads. */
+/**
+ * All the bot does: see channels, read their history and answer in them and in threads, and for `/spawned` make
+ * channels and the webhooks agents post through.
+ */
 export const BOT_PERMISSIONS: bigint =
   PermissionFlagsBits.ViewChannel |
   PermissionFlagsBits.ReadMessageHistory |
   PermissionFlagsBits.SendMessages |
-  PermissionFlagsBits.SendMessagesInThreads;
+  PermissionFlagsBits.SendMessagesInThreads |
+  PermissionFlagsBits.ManageChannels |
+  PermissionFlagsBits.ManageWebhooks;
 
 /**
  * The link that adds the bot to a server.

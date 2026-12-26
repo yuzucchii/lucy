@@ -1,4 +1,4 @@
-import { ComponentCommand, type ComponentContext, MessageFlags } from 'seyfert';
+import { ComponentCommand, type ComponentContext, MessageFlags, Middlewares } from 'seyfert';
 import { z } from 'zod';
 import { failureMessage } from '../chat';
 import { CONFIRM_BUTTON } from '../discord/confirmCard';
@@ -26,6 +26,7 @@ function outcomeOf(confirmed: Confirmed): string {
   return more.length ? `${start}\n…` : start;
 }
 
+@Middlewares(['adminsOnly'])
 /** The buttons under a proposed agent task or tool call. */
 export default class MalachiteConfirm extends ComponentCommand {
   /** Only presses of buttons come here. */
@@ -38,9 +39,7 @@ export default class MalachiteConfirm extends ComponentCommand {
    * @returns Once the proposal is run or dropped, the card says so, and the model has gone on.
    */
   async run(ctx: ComponentContext<'Button'>): Promise<void> {
-    const { gate, access } = ctx.client.services;
-    // Someone who may not use the bot gets no answer.
-    if (!access.has(ctx.author.id, 'member')) return;
+    const { gate } = ctx.client.services;
     // Answers Discord in time; a call can take longer than it waits.
     await ctx.deferUpdate();
     let confirmed: Confirmed;

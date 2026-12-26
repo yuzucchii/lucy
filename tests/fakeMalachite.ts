@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -16,6 +16,34 @@ const entrySchema = z.object({
 /** What reached the fake `mlc`. */
 export type FakeEntry = z.infer<typeof entrySchema>;
 
+/** A message in the room of a fake agent. */
+export interface FakeRoomMessage {
+  id: string;
+  author: string;
+  state: 'complete' | 'in progress' | 'failed' | 'cancelled';
+  body: string;
+}
+
+/** An agent the fake Malachite has, with its own room. */
+export interface FakeAgent {
+  name: string;
+  /** As `list_children` shows it. */
+  status: string;
+  messages: FakeRoomMessage[];
+}
+
+/** A Malachite message id for the `n`th second of 2026, in the order of `n`. */
+export function messageId(n: number): string {
+  const digits = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  let time = Date.UTC(2026, 0, 1) + n * 1000;
+  let written = '';
+  for (let i = 0; i < 10; i++) {
+    written = digits.charAt(time % 32) + written;
+    time = Math.floor(time / 32);
+  }
+  return `msg_${written}${'0'.repeat(16)}`;
+}
+
 /** A client of the fake `mlc`, and what reached that program. */
 export interface FakeMalachite {
   /** The bot's client, pointed at the fake. */
@@ -26,7 +54,14 @@ export interface FakeMalachite {
   calls: () => FakeEntry[];
   /** The arguments of each `spawn_agent` call. */
   spawns: () => unknown[];
+  /** The arguments of each `ask_child` call. */
+  asked: () => unknown[];
+  /** Says which agents there are from now on, and what is in their rooms. */
+  holds: (agents: readonly FakeAgent[]) => void;
 }
+
+const argumentsOf = (entries: readonly FakeEntry[], tool: string): unknown[] =>
+  entries.filter((entry: FakeEntry) => entry.call === tool).map((entry: FakeEntry) => entry.arguments);
 
 const buttonSchema = z.object({ custom_id: z.string() });
 /** A confirmation card: one row with the confirm and the cancel button. */
@@ -65,7 +100,8 @@ export function readCard(message: unknown): FakeCard {
  * @returns The client and what reached the fake.
  */
 export function fakeMalachite(agentId: string = 'ag_test', secrets: readonly string[] = []): FakeMalachite {
-  const log = join(mkdtempSync(join(tmpdir(), 'fake-mlc-')), 'log.jsonl');
+  const folder = mkdtempSync(join(tmpdir(), 'fake-mlc-'));
+  const log = join(folder, 'log.jsonl');
   writeFileSync(log, '');
   const entries = (): FakeEntry[] =>
     readFileSync(log, 'utf8')
@@ -76,9 +112,12 @@ export function fakeMalachite(agentId: string = 'ag_test', secrets: readonly str
     client: new Malachite({ command: process.execPath, commandArgs: [FAKE, log], agentId, secrets }),
     entries,
     calls: (): FakeEntry[] => entries().filter((entry: FakeEntry) => entry.call),
-    spawns: (): unknown[] =>
-      entries()
-        .filter((entry: FakeEntry) => entry.call === 'spawn_agent')
-        .map((entry: FakeEntry) => entry.arguments),
+    spawns: (): unknown[] => argumentsOf(entries(), 'spawn_agent'),
+    asked: (): unknown[] => argumentsOf(entries(), 'ask_child'),
+    holds: (agents: readonly FakeAgent[]): void => {
+      // Renamed into place: the fake program never reads half a file.
+      writeFileSync(join(folder, 'world.tmp'), JSON.stringify({ agents }));
+      renameSync(join(folder, 'world.tmp'), join(folder, 'world.json'));
+    },
   };
 }

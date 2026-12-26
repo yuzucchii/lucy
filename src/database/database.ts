@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaClient, type Prisma } from '../generated/prisma/client';
+import { serialQueue } from '../serialQueue';
 import { SCHEMA_STATEMENTS } from './schema';
 
 /** How long one bulk write may take before Prisma gives up on its transaction. */
@@ -52,13 +53,7 @@ export async function openDatabase(path: string): Promise<Database> {
   await client.$executeRawUnsafe('PRAGMA synchronous = NORMAL');
   for (const statement of SCHEMA_STATEMENTS) await client.$executeRawUnsafe(statement);
 
-  let queue: Promise<unknown> = Promise.resolve();
-  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = queue.then(work);
-    // The caller gets a failure through `result`; the next in line starts either way.
-    queue = result.catch(() => undefined);
-    return result;
-  };
+  const inTurn = serialQueue();
 
   return {
     run: <T>(work: (db: Prisma.TransactionClient) => Promise<T>): Promise<T> => inTurn(() => work(client)),

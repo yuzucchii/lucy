@@ -1,4 +1,4 @@
-import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Options } from 'seyfert';
+import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Middlewares, Options } from 'seyfert';
 import { z } from 'zod';
 import { callCard } from '../discord/confirmCard';
 import { explain } from '../discord/explain';
@@ -18,6 +18,7 @@ const options = {
   integrationTypes: ['GuildInstall'],
 })
 @Options(options)
+@Middlewares(['ownerOnly'])
 /** `/push`: the owner proposes a push, to be confirmed with a button. */
 export default class PushCommand extends Command {
   /**
@@ -25,6 +26,8 @@ export default class PushCommand extends Command {
    * @returns Once it is answered.
    */
   override async run(ctx: CommandContext<typeof options>): Promise<void> {
+    // The export and the look at the remote take longer than Discord waits for an answer.
+    await ctx.deferReply(true);
     try {
       const input = pushArgumentsSchema.safeParse({ project: ctx.options.project, branch: ctx.options.branch });
       if (!input.success) {
@@ -32,8 +35,9 @@ export default class PushCommand extends Command {
       }
       const call = { tool: PUSH_TOOL, args: input.data };
       // There is no model to go on once it has run: the card shows what git printed.
-      const id = ctx.client.services.gate.proposeCall(ctx.author.id, call, (): Promise<Reply[]> => Promise.resolve([]));
-      await ctx.editOrReply({ ...callCard(id, call), flags: MessageFlags.Ephemeral });
+      const resume = (): Promise<Reply[]> => Promise.resolve([]);
+      const held = await ctx.client.services.gate.proposeCall(ctx.author.id, call, resume);
+      await ctx.editOrReply({ ...callCard(held, call), flags: MessageFlags.Ephemeral });
     } catch (error) {
       await ctx.editOrReply({ content: explain(ctx.client.logger, error), flags: MessageFlags.Ephemeral });
     }

@@ -42,6 +42,7 @@ describe('environment', () => {
       gatewayApiKey: 'key',
       databasePath: 'data/chatbot.db',
       soulPath: 'SOUL.md',
+      profilesOn: true,
       mlcPath: 'mlc',
       model: { id: 'tencent/hy4.1-flash', reasoningEffort: 'none', toolReasoningEffort: 'high' },
     });
@@ -127,8 +128,10 @@ describe('invite link', () => {
     const url = new URL(inviteUrl('123456789'));
     expect(url.searchParams.get('client_id')).toBe('123456789');
     expect(url.searchParams.get('scope')).toBe('bot applications.commands');
-    // View Channel, Send Messages, Read Message History, Send Messages in Threads.
-    expect(url.searchParams.get('permissions')).toBe(String((1n << 10n) | (1n << 11n) | (1n << 16n) | (1n << 38n)));
+    // Manage Channels, View Channel, Send Messages, Read Message History, Manage Webhooks, Send Messages in Threads.
+    expect(url.searchParams.get('permissions')).toBe(
+      String((1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 16n) | (1n << 29n) | (1n << 38n)),
+    );
   });
 });
 

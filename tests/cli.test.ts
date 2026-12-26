@@ -341,7 +341,7 @@ describe('mlc from Discord', () => {
     const shown = card();
     expect(shown.content).toContain('```\nmlc agent mode ag_1 full-auto\n```');
 
-    expect((await press(ALICE, shown.confirm)).followups[0]?.content).toContain('Only the owner');
+    expect((await press(ALICE, shown.confirm)).content).toContain('Only the owner');
     await ask('yes, confirm, run it');
     expect(fake.commands()).toEqual([]);
 
@@ -383,9 +383,9 @@ describe('mlc from Discord', () => {
     await expect(
       world.services.gate.read(OWNER.id, { tool: 'mlc', args: { args: words(line) } }),
     ).rejects.toThrow('terminal');
-    expect(() =>
+    await expect(
       world.services.gate.proposeCall(OWNER.id, { tool: 'mlc', args: { args: words(line) } }, async () => []),
-    ).toThrow('terminal');
+    ).rejects.toThrow('terminal');
   });
 
   test('explains a command line it cannot read', async () => {
@@ -395,7 +395,7 @@ describe('mlc from Discord', () => {
   });
 
   test('attaches a long command to its card', () => {
-    const long = callCard('1', { tool: 'mlc', args: { args: ['send', 'x', 'long '.repeat(600)] } });
+    const long = callCard({ id: '1' }, { tool: 'mlc', args: { args: ['send', 'x', 'long '.repeat(600)] } });
 
     expect(long.content.length).toBeLessThanOrEqual(2000);
     expect(String(long.files[0]?.data.resolvable)).toBe(`mlc send x "${'long '.repeat(600)}"`);

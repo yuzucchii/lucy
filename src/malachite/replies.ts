@@ -1,5 +1,5 @@
-// Malachite's tools answer in text. These read the three answers the bot uses, and check every field they take from
-// an answer before the bot uses it.
+// Malachite's tools answer in text. These read the answers the bot uses, and check every field they take from an
+// answer before the bot uses it.
 import { z } from 'zod';
 import { Refusal } from '../refusal';
 
@@ -62,6 +62,108 @@ export function parseChildren(reply: string): ChildAgent[] {
     if (!child.success) throw new Refusal(NOT_UNDERSTOOD);
     return [child.data];
   });
+}
+
+/** Where an agent's own conversation is. */
+export interface AgentRoom {
+  /** The channel or forum. */
+  channel: string;
+  /** The post's title, in a forum. */
+  thread?: string;
+}
+
+/** One message of a room, as far as `read_channel` shows it. */
+export interface RoomMessage {
+  /** Its Malachite id. Ids sort by the time the message was begun. */
+  id: string;
+  /** Who wrote it: an agent's name, or `human`, `system` or `you`. */
+  author: string;
+  /** Whether it is still being written, or how writing it ended. */
+  state: 'complete' | 'in progress' | 'failed' | 'cancelled';
+  /** Its text, with a line for each tool used. */
+  body: string;
+}
+
+const roomSchema = z.object({ channel: z.string().min(1), thread: z.string().optional() });
+
+const roomMessageSchema = z.object({
+  id: z.string().regex(/^msg_[0-9A-HJKMNP-TV-Z]{26}$/),
+  author: z.string().min(1),
+  state: z.enum(['complete', 'in progress', 'failed', 'cancelled']),
+  body: z.string(),
+});
+
+/** An agent in the list of a room's agents, after its name `(you)` or its state. */
+const ROOM_AGENT = /^([a-z0-9_-]+) (?:\(you\)|\[[a-z ]+\])$/;
+const FORUM_LINE = /^▤ (.+) \(forum, \d+ posts\)/;
+const POST_LINE = /^ {4}- "(.*)"(?: \(your room\))? — agents: (.*)$/;
+const TEXT_LINE = /^#(\S+).* — agents: (.*)$/;
+
+/**
+ * Reads the answer to `list_channels`: which room each agent sits in.
+ *
+ * @param reply The answer.
+ * @returns The rooms by agent name.
+ */
+export function parseRooms(reply: string): Map<string, AgentRoom> {
+  const rooms = new Map<string, AgentRoom>();
+  const seat = (agents: string, room: AgentRoom): void => {
+    for (const listed of agents.split(', ')) {
+      const name = ROOM_AGENT.exec(listed)?.[1];
+      if (name) rooms.set(name, roomSchema.parse(room));
+    }
+  };
+  let forum: string | undefined;
+  for (const line of reply.split('\n')) {
+    const heading = FORUM_LINE.exec(line);
+    const post = POST_LINE.exec(line);
+    const text = TEXT_LINE.exec(line);
+    if (heading) {
+      forum = heading[1];
+    } else if (post && forum !== undefined) {
+      seat(post[2] ?? '', { channel: forum, thread: post[1] });
+    } else if (text) {
+      seat(text[2] ?? '', { channel: text[1] ?? '' });
+    }
+  }
+  return rooms;
+}
+
+/** How `read_channel` starts each message when asked for ids. */
+const ROOM_MESSAGE =
+  /^(msg_[0-9A-HJKMNP-TV-Z]{26}) \[\d+[smhd] ago\] (.+?)(?: \(continued\))?(?: \((in progress|failed|cancelled)\))?: (.*)$/;
+/** The digits of a ULID, in order. */
+const ULID_DIGITS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+/** How far Malachite's clock may be ahead of the bot's. */
+const CLOCK_SKEW_MS = 5 * 60_000;
+
+/** When a message was begun: the first ten digits of its ULID. */
+function begunAt(id: string): number {
+  return [...id.slice(4, 14)].reduce((time: number, digit: string): number => time * 32 + ULID_DIGITS.indexOf(digit), 0);
+}
+
+/**
+ * Reads the answer to `read_channel` with ids. A message cut by others comes in several parts with one id.
+ *
+ * A line in a message's text may look like the start of another. One that claims to be from the future is read as
+ * text, so that nothing pasted into a room can make the bot skip the replies that are still to come.
+ *
+ * @param reply The answer.
+ * @param now The time, in milliseconds since 1970.
+ * @returns The parts, in the order they are shown.
+ */
+export function parseRoomMessages(reply: string, now: number): RoomMessage[] {
+  const messages: RoomMessage[] = [];
+  for (const line of reply.split('\n')) {
+    const [, id, author, state = 'complete', body] = ROOM_MESSAGE.exec(line) ?? [];
+    if (id !== undefined && begunAt(id) <= now + CLOCK_SKEW_MS) {
+      messages.push(roomMessageSchema.parse({ id, author, state, body }));
+    } else {
+      const last = messages.at(-1);
+      if (last) last.body += `\n${line}`;
+    }
+  }
+  return messages.map((message: RoomMessage): RoomMessage => ({ ...message, body: message.body.trim() }));
 }
 
 /** How `read_channel` starts each message: its age, its author and at most two notes. */

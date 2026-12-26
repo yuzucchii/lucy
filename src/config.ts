@@ -15,6 +15,9 @@ export const GATEWAY_BASE_URL = 'https://ai-gateway.vercel.sh/v1';
 /** How long a proposed agent task or tool call waits for the owner's confirmation. */
 export const CONFIRM_MS = 5 * 60_000;
 
+/** How long the bot rests between two looks for what agents have said, for their channels. */
+export const RELAY_MS = 10_000;
+
 /** After this long a `git push` is stopped. */
 export const PUSH_TIMEOUT_MS = 5 * 60_000;
 

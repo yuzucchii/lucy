@@ -10,5 +10,7 @@ export default createEvent({
   async run(...[channel, client]: ResolveEventParams<'channelDelete'>): Promise<void> {
     const gone = await client.services.store.deleteChannel(channel.id);
     await client.services.profiles.forgetChannels(gone);
+    await client.services.agentChannels.forget(channel.id);
+    await client.services.lucy.forget(channel.id);
   },
 });

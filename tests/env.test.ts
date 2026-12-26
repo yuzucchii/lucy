@@ -27,6 +27,7 @@ describe('settings of one host', () => {
       model: { id: 'vendor/model', reasoningEffort: 'low', toolReasoningEffort: 'medium' },
       databasePath: '/var/bot/history.db',
       soulPath: '/var/bot/SOUL.md',
+      profilesOn: true,
       mlcPath: '/opt/mlc',
       malachite: { agentId: 'ag_1', command: '/opt/mlc' },
     });
@@ -37,7 +38,15 @@ describe('settings of one host', () => {
     expect(readEnv({ ...BASE, DISCORD_OWNER_ID: '  ' }).ownerId).toBeUndefined();
   });
 
+  test('keep profiles on unless the host switches them off', () => {
+    expect(readEnv(BASE).profilesOn).toBe(true);
+    expect(readEnv({ ...BASE, PROFILES: ' ' }).profilesOn).toBe(true);
+    expect(readEnv({ ...BASE, PROFILES: 'ON' }).profilesOn).toBe(true);
+    expect(readEnv({ ...BASE, PROFILES: ' off ' }).profilesOn).toBe(false);
+  });
+
   test.each([
+    ['PROFILES', 'false'],
     ['DISCORD_OWNER_ID', 'alice'],
     ['DISCORD_OWNER_ID', '1234'],
     ['MODEL_REASONING_EFFORT', 'lots'],

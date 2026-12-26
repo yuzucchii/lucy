@@ -63,6 +63,7 @@ as unset.
 | `MODEL_REASONING_EFFORT`, `MODEL_TOOL_REASONING_EFFORT` | How long it may think: in chat, and after a tool call | `none`, `high` |
 | `DATABASE_PATH` | The history | `data/chatbot.db` |
 | `SOUL_PATH` | The personality; its folder must exist | `SOUL.md` |
+| `PROFILES` | [Profiles](#profiles) of the people who write: `on` or `off` | `on` |
 | `MALACHITE_AGENT_ID` | The Malachite agent the bot acts as over MCP | no MCP |
 | `MALACHITE_MLC_PATH` | The `mlc` program | `mlc` on the `PATH` |
 | `MALACHITE_MCP_URL`, `MALACHITE_MCP_TOKEN` | A Malachite MCP server at a URL instead, see below | none |
@@ -74,9 +75,9 @@ the database (`data/profiles` unless `DATABASE_PATH` says otherwise).
 
 | Level | Given by | May |
 | --- | --- | --- |
-| owner | `DISCORD_OWNER_ID` | everything: `/access`, `/soul`, `/mlc`, pushes, and any Malachite command or tool |
-| admin | `/access add` by the owner | chat, `/agents` and Malachite's status, `/spawn` and messaging agents, each with their own button |
-| member | `/access add` by the owner | chat: mentions, replies and `/ask` |
+| owner | `DISCORD_OWNER_ID` | everything: `/access`, `/init`, `/soul`, `/mlc`, pushes, and any Malachite command or tool |
+| admin | `/access add` by the owner | chat, `/agents` and Malachite's status, `/spawn` and messaging agents, each with their own button, and writing in the [agent channels](#agent-channels) |
+| member | `/access add` by the owner | chat: mentions, replies, `/ask` and [`#lucy`](#the-lucy-channel) |
 | anyone else | | nothing, except `/profile` about themselves |
 
 - `/access add user:… level:…`, `/access remove user:…` and `/access list` are the owner's. Nobody else can change a
@@ -91,6 +92,10 @@ the database (`data/profiles` unless `DATABASE_PATH` says otherwise).
 
 For each person the bot keeps a short markdown file, `profiles/<user id>.md` next to the database: their role,
 interests, preferences, skills and projects, as they said them themselves. The database indexes the files.
+
+**Switching them off.** `PROFILES=off` stops all of it: nothing is noted and no answer uses a profile. Files that
+exist stay until you or their subject delete them (`/profile view` and `/profile delete` keep working). Switched on
+again, only messages written from then on are noted.
 
 - **When.** After 20 new messages in a channel, or 6 hours after the oldest one waiting (checked when the next
   message arrives), the model reads them in one request. Only messages that arrived while the bot was running, only
@@ -172,16 +177,19 @@ then `launchctl kickstart -k gui/$(id -u)/discord-chatbot`.
    of the bot's agent.
 2. `/mlc command:agent ls demo` shows how it is doing. Agents commit their own work on a branch.
 3. `/mlc command:vcs merge demo <branch>` brings that branch into the project's `main`.
-4. `/push project:demo` shows two commands and a **Run** button: `mlc vcs export demo`, then
-   `git push origin refs/heads/malachite/main:refs/heads/malachite/main`. You can also ask the bot to publish it.
+4. `/push project:demo branch:main` exports the project, shows what would be pushed and a **Run** button. You can
+   also ask the bot to publish it. Without `branch`, it goes to the branch `malachite/main`.
 
-**The exported history is Malachite's own.** It does not continue your repository's commits, and the bot never
-forces a push:
+**A push adds one commit.** It holds exactly the files of the project's `main` and goes on top of the branch's
+current head on `origin`, or has no parent when the branch does not exist. Malachite's own history is not published.
 
-- **Empty remote:** `/push project:demo branch:main` publishes straight to `main`, also every later time.
-- **Repository with history:** push to `malachite/main` (the default) and merge it on your own computer. The first
-  time: `git fetch && git merge --allow-unrelated-histories origin/malachite/main`; after that it is an ordinary
-  merge. A push straight to such a branch is rejected.
+- The commit is authored and committed with the git identity of the project's folder (`git config user.name` and
+  `user.email`); without one, nothing is pushed.
+- **The branch ends up holding the export's files and no others.** Files added only on the remote, such as a
+  `LICENSE` made on the website, are deleted by the commit; the card lists them before you press **Run**.
+- Nothing is forced: if the branch moved on in the meantime, the push is rejected and you run `/push` again.
+- The folder's branches, index and uncommitted files stay as they are. A separate push address
+  (`remote.origin.pushurl`) is not supported.
 
 ## A server at a URL
 
@@ -196,6 +204,7 @@ because both need `mlc` on the bot's machine; if the server is that same machine
 
 - Mention the bot, or reply to one of its messages.
 - `/ask question:…`, with `private:True` to see the answer alone.
+- Write in [`#lucy`](#the-lucy-channel), where no mention is needed.
 
 The bot has no text commands: nothing typed in chat (`!soul reset` and the like) runs anything or changes a
 setting. Commands are slash commands only.
@@ -203,7 +212,41 @@ setting. Commands are slash commands only.
 Ask for a message ("find what someone said about the wfi pasword") and it is shown word for word, with author,
 time and jump link: the bot inserts the stored text itself, the model only picks which message.
 
-Slash commands are registered globally on start.
+Slash commands are registered in each server the bot is in, so Discord shows them at once: when the bot starts and
+when it joins a server. A server gets them again only when they changed, the bot joined it anew, or Discord no
+longer has them all. None are registered globally, and global ones from an earlier version are removed at start. A
+failed registration is tried again at the next start.
+
+### No commands?
+
+`npm start` prints one of these for each server, shortly after `is connected to Discord`:
+
+- `Registered in server "…": /access /agents …` or `Already registered in server "…": …`: Discord has them. Reload
+  the Discord app (Ctrl+R, or Cmd+R on a Mac). If they are still missing for someone, look under Server Settings >
+  Integrations > your bot.
+- `Discord refused to register …`: the bot was added without the `applications.commands` scope. Open the invite link
+  in that line, add it again and restart it.
+- `Discord rejected a command …` or `Could not register …`: Discord's answer follows.
+- `The bot is in no server …`: open the invite link.
+
+A command that shows but answers "The application did not respond" for you prints `Did not answer Discord user …`:
+`DISCORD_OWNER_ID` is missing or not your id. If none of these lines appear at all, the bot did not get as far as
+registering: read the last line it printed, and check that the code is up to date.
+
+## The lucy channel
+
+`/init` (owner only) makes a text channel `lucy` in which the bot answers every message of an allowed user, without a
+mention, one answer at a time. What each level may do is the same as elsewhere. It answers nobody else, nothing from
+bots or webhooks, and in no other channel without a mention.
+
+- Run it again at any time: the channel made before is used again, also under a new name, and a deleted one is made
+  anew. A channel you named `lucy` yourself is an ordinary channel.
+- **Who sees it:** the owner, the people on the `/access` list who are in the server, the bot, and the server's own
+  administrators, who see every channel.
+- **Permissions:** the bot needs **Manage Channels**. Changing who sees the channel later also takes **Manage
+  Roles**, which the invite link does not ask for. Without it, after `/access add` or `remove` the bot says which
+  channel to change by hand.
+- Everything written there goes to the model, so each message costs a request.
 
 ## Personality (owner only)
 
@@ -285,6 +328,28 @@ it: they act as you.
 
 Malachite documents `mlc mcp` for its own agents, not for outside programs, so an update of Malachite can break
 this.
+
+## Agent channels
+
+`/spawned` (owner only) makes a category `spawned` with one channel for each agent that the bot started (`/spawn`, or
+`spawn_agent` through the model) and that Malachite still has. Agents started in any other way are left out. Run it
+again after starting agents: it adds what is missing and makes nothing twice. It needs `MALACHITE_AGENT_ID` or
+`MALACHITE_MCP_URL`.
+
+- **Talking:** write in an agent's channel; no mention is needed. What the owner or an admin writes goes to that agent
+  as typed (text only), with no button. Nothing anyone else writes is passed on, nor anything from a bot or webhook.
+  The chatbot itself does not answer there.
+- **Replies:** the agent's messages are posted through a webhook under its name, about ten seconds after each is
+  finished, also those written while the bot was off. They ping nobody. The first time, only its latest one is shown.
+  Malachite cuts a message at 4,000 bytes; the rest is in its app.
+- **Who sees them:** the owner, the admins and the bot (and the server's own administrators, who see every channel).
+  If anyone else is let into one of these channels, the bot holds its replies back until that is put right.
+- **Permissions:** the bot needs **Manage Channels** and **Manage Webhooks**. The invite link it logs at start asks for
+  both; for a bot that is in your server already, open that link again or add them to its role. Without **Manage
+  Roles**, which the link does not ask for, it cannot change who sees a channel once made: after `/access add` or
+  `remove` it says which channels to change by hand. Give it that permission if it should do this itself.
+- The bot never deletes a channel or a webhook. An agent that is gone leaves its channel behind for you to delete.
+- Each message to an agent also wakes the bot's own Malachite agent when the agent finishes, which uses its model.
 
 ## What is stored and searched
 

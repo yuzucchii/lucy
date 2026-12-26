@@ -4,6 +4,7 @@ import type { Database } from '../database';
 import type { Prisma } from '../generated/prisma/client';
 import { getProfiles, removeProfile, saveProfile } from '../models/profile';
 import { isProfileOptedOut, recordProfileOptOut } from '../models/profileOptOut';
+import { type SerialQueue, serialQueue } from '../serialQueue';
 import { type Detail, formatDetail, parseProfile } from './detail';
 
 /** Where profiles are kept and how large one gets. */
@@ -23,8 +24,8 @@ export interface ProfileStoreOptions {
  * database. Changes run one after another, so that none undoes another.
  */
 export class ProfileStore {
-  /** Settles when the changes asked for so far are done. */
-  private queue: Promise<void> = Promise.resolve();
+  /** Changes to the files take their turn. */
+  private readonly inTurn: SerialQueue = serialQueue();
 
   /**
    * @param options Where the files and the index are.
@@ -166,10 +167,4 @@ export class ProfileStore {
     return (this.options.now ?? Date.now)();
   }
 
-  private inTurn(change: () => Promise<void>): Promise<void> {
-    const done = this.queue.then(change);
-    // The caller gets the failure; the next change must run all the same.
-    this.queue = done.catch((): void => undefined);
-    return done;
-  }
 }

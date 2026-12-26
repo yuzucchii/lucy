@@ -5,6 +5,7 @@ import {
   createStringOption,
   Declare,
   MessageFlags,
+  Middlewares,
   Options,
 } from 'seyfert';
 import { z } from 'zod';
@@ -39,6 +40,7 @@ const inputSchema = z.object({
   integrationTypes: ['GuildInstall'],
 })
 @Options(options)
+@Middlewares(['ownerOnly'])
 /** `/mlc`: the owner types a command of `mlc`, and it runs as typed. */
 export default class MlcCommand extends Command {
   /**
@@ -49,7 +51,7 @@ export default class MlcCommand extends Command {
     const { gate } = ctx.client.services;
     const input = inputSchema.safeParse({ command: ctx.options.command, private: ctx.options.private });
     // Refusals are private whatever was asked for: they are for whoever typed.
-    const ephemeral = !gate.isOwner(ctx.author.id) || !input.success || input.data.private;
+    const ephemeral = !input.success || input.data.private;
     const flags = ephemeral ? MessageFlags.Ephemeral : undefined;
     await ctx.deferReply(ephemeral);
 

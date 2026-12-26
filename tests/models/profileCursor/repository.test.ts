@@ -4,6 +4,7 @@ import type { Prisma } from '../../../src/generated/prisma/client';
 import { toProfileCursor } from '../../../src/models/profileCursor/mapper';
 import {
   countProfileCursors,
+  deleteProfileCursors,
   findProfileCursorByChannelId,
   upsertProfileCursor,
 } from '../../../src/models/profileCursor/repository';
@@ -44,6 +45,13 @@ describe('profileCursor repository', () => {
       await database.run((db: Prisma.TransactionClient) => findProfileCursorByChannelId(db, GENERAL.channelId)),
     ).toEqual(GENERAL);
     expect(await database.run((db: Prisma.TransactionClient) => findProfileCursorByChannelId(db, '1'))).toBeUndefined();
+  });
+
+  test('deleteProfileCursors forgets every position', async () => {
+    const other = makeProfileCursor({ channelId: '900000000000000011' });
+    await database.run((db: Prisma.TransactionClient) => upsertProfileCursor(db, other));
+    await database.run(deleteProfileCursors);
+    expect(await database.run(countProfileCursors)).toBe(0);
   });
 
   test('countProfileCursors counts the positions', async () => {

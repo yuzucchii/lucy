@@ -66,6 +66,16 @@ export function splitCommandLine(line: string): string[] {
 }
 
 /**
+ * Writes one word as it could be typed, on one line, with what cannot be seen as an escape.
+ *
+ * @param word The word.
+ * @returns It, in quotes when it does not read the same without.
+ */
+export function quoted(word: string): string {
+  return PLAIN.test(word) ? word : visible(JSON.stringify(word));
+}
+
+/**
  * Writes a command as it could be typed, with what cannot be seen as an escape.
  *
  * @param args The arguments, one per element.
@@ -73,6 +83,5 @@ export function splitCommandLine(line: string): string[] {
  * @returns One line.
  */
 export function formatCommand(args: readonly string[], program: string = 'mlc'): string {
-  const words = args.map((arg: string): string => (PLAIN.test(arg) ? arg : visible(JSON.stringify(arg))));
-  return [program, ...words].join(' ');
+  return [program, ...args.map(quoted)].join(' ');
 }

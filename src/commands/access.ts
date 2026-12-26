@@ -5,6 +5,7 @@ import {
   createUserOption,
   Declare,
   MessageFlags,
+  Middlewares,
   Options,
   SubCommand,
 } from 'seyfert';
@@ -38,6 +39,19 @@ const removeOptions = {
   user: createUserOption({ description: 'Who', required: true }),
 };
 
+/** Lets the bot's private channels follow a change of the list, and says where that did not happen. */
+async function followInChannels(ctx: CommandContext): Promise<string> {
+  const { agentChannels, lucy } = ctx.client.services;
+  try {
+    const outdated = [...(await lucy.secure()), ...(await agentChannels.secure())];
+    if (!outdated.length) return '';
+    const named = outdated.map((channelId: string): string => `<#${channelId}>`).join(' ');
+    return `\nWho can see ${named} has not changed: that takes the Manage Roles permission. Give the bot that and run /init or /spawned again, or change the channels' permissions yourself.`;
+  } catch (error) {
+    return `\nWho can see the bot's private channels could not be changed: ${explain(ctx.client.logger, error)}`;
+  }
+}
+
 /** Every answer of /access is for the one who asked alone. */
 async function tell(ctx: CommandContext, content: string): Promise<void> {
   const [first = '', ...rest] = splitMessage(content);
@@ -63,7 +77,8 @@ class AddAccess extends SubCommand {
       await access.add(ctx.author.id, userId, level);
       // What they asked for at their old level is no longer waiting.
       gate.forget(userId);
-      await tell(ctx, `<@${userId}> is now ${level === 'admin' ? 'an admin' : 'a member'}.`);
+      const channels = await followInChannels(ctx);
+      await tell(ctx, `<@${userId}> is now ${level === 'admin' ? 'an admin' : 'a member'}.${channels}`);
     } catch (error) {
       await tell(ctx, explain(ctx.client.logger, error));
     }
@@ -79,7 +94,9 @@ class RemoveAccess extends SubCommand {
       const userId = checked(userSchema, ctx.options.user.id);
       const removed = await access.remove(ctx.author.id, userId);
       gate.forget(userId);
-      await tell(ctx, removed ? `<@${userId}> may no longer use the bot.` : `<@${userId}> was not on the list.`);
+      const channels = await followInChannels(ctx);
+      const done = removed ? `<@${userId}> may no longer use the bot.` : `<@${userId}> was not on the list.`;
+      await tell(ctx, `${done}${channels}`);
     } catch (error) {
       await tell(ctx, explain(ctx.client.logger, error));
     }
@@ -107,5 +124,6 @@ class ListAccess extends SubCommand {
   integrationTypes: ['GuildInstall'],
 })
 @Options([AddAccess, RemoveAccess, ListAccess])
+@Middlewares(['ownerOnly'])
 /** `/access`: the owner decides who may use the bot, and how far. */
 export default class AccessCommand extends Command {}

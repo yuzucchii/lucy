@@ -31,6 +31,16 @@ export async function findProfileCursorByChannelId(
 }
 
 /**
+ * Forgets every position.
+ *
+ * @param db The connection.
+ * @returns Once they are gone.
+ */
+export async function deleteProfileCursors(db: Prisma.TransactionClient): Promise<void> {
+  await db.profile_cursors.deleteMany();
+}
+
+/**
  * Counts the cursors.
  *
  * @param db The connection.

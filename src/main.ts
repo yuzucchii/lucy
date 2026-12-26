@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path';
 import { SeyfertError } from 'seyfert';
 import { createClient } from './client';
 import { GATEWAY_BASE_URL, LIMITS, PROFILE_FOLDER, PUSH_TIMEOUT_MS, SOUL_EXAMPLE_FILE } from './config';
-import { startIfPrivate } from './discord/privateApplication';
+import { startIfApplicationFits } from './discord/applicationCheck';
 import { type Env, readEnv } from './env';
 import { createGatewayClient } from './llm/gateway';
 import { MlcCli } from './malachite/cli';
@@ -50,6 +50,7 @@ async function main(): Promise<void> {
   const services: Services = await createServices(client, {
     databasePath: env.databasePath,
     profilesPath: join(dirname(env.databasePath), PROFILE_FOLDER),
+    profilesOn: env.profilesOn,
     soul: { path: env.soulPath, examplePath: SOUL_EXAMPLE_FILE },
     ownerId: env.ownerId,
     toolReasoningEffort: env.model.toolReasoningEffort,
@@ -62,7 +63,11 @@ async function main(): Promise<void> {
 
   for (const signal of ['SIGINT', 'SIGTERM'] satisfies NodeJS.Signals[]) {
     process.once(signal, (): void => {
-      running.services.store.close().then(
+      // A reply that is being posted is noted as posted before the database closes.
+      running.services.agentChannels
+        .stop()
+        .then((): Promise<void> => running.services.store.close())
+        .then(
         (): never => process.exit(0),
         (error: unknown): never => {
           console.error('Could not close the database:', error);
@@ -72,10 +77,10 @@ async function main(): Promise<void> {
     });
   }
 
-  await startIfPrivate(env.discordToken, fetch, async (): Promise<void> => {
+  // The events register the slash commands in each server.
+  await startIfApplicationFits(env.discordToken, fetch, async (): Promise<void> => {
     await running.start();
   });
-  await running.uploadCommands({ cachePath: './commands.json' });
 }
 
 main().catch((error: unknown): void => {

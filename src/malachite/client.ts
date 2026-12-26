@@ -3,7 +3,16 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { z } from 'zod';
 import { Refusal } from '../refusal';
 import { redactSecrets } from './redact';
-import { type ChildAgent, parseChildren, parseReport, parseSpawnedName } from './replies';
+import {
+  type AgentRoom,
+  type ChildAgent,
+  parseChildren,
+  parseReport,
+  parseRoomMessages,
+  parseRooms,
+  parseSpawnedName,
+  type RoomMessage,
+} from './replies';
 import { isReadOnly } from './toolPolicy';
 
 /** A call to Malachite that failed. */
@@ -83,6 +92,11 @@ const PERMISSION_PROMPT_TOOL = 'authorize';
 const SPAWN_TOOLS = ['spawn_agent', 'list_children', 'read_channel'] as const;
 type SpawnTool = (typeof SPAWN_TOOLS)[number];
 
+/** What sending a started agent a message needs. */
+const ASK_TOOLS = ['ask_child'] as const;
+/** What reading the rooms of started agents needs. */
+const ROOM_TOOLS = ['list_channels', 'read_channel'] as const;
+
 /** How Malachite names itself in the MCP handshake. */
 const SERVER_NAME = 'malachite';
 
@@ -91,6 +105,18 @@ const TIMEOUT_MS = 60_000;
 const CALL_TIMEOUT_MS = 150_000;
 /** The most messages `read_channel` gives. */
 const ROOM_MESSAGES = 200;
+
+/** Fails unless the server offers every tool in `needed`; `missing` says what it means when it does not. */
+function demand(tools: readonly DiscoveredTool[], needed: readonly string[], missing: string): void {
+  const offered = new Set(tools.map((listed: DiscoveredTool): string => listed.name));
+  if (!needed.every((name: string): boolean => offered.has(name))) throw new MalachiteError(missing);
+}
+
+/** The text of an answer. Malachite's own refusals say what to do, for example that the agent is offline. */
+function answerText({ text, isError }: ToolResult): string {
+  if (isError) throw new MalachiteError(`Malachite refused: ${text}`);
+  return text;
+}
 
 /**
  * Malachite over MCP: through `mlc mcp` on stdio, or at a URL over Streamable HTTP. One short session per call, so a
@@ -173,17 +199,63 @@ export class Malachite {
     return parseReport(await this.call('read_channel', { limit: ROOM_MESSAGES }), child);
   }
 
-  /** Calls a tool of `/spawn` or `/agents` and gives back its text. A refusal is a {@link MalachiteError}. */
-  private async call(tool: SpawnTool, args: ToolArguments): Promise<string> {
-    const { text, isError } = await this.invoke(
-      tool,
-      args,
-      SPAWN_TOOLS,
-      'Malachite does not offer this agent the spawn tools. Check MALACHITE_AGENT_ID and that the agent may spawn agents.',
+  /**
+   * Sends a started agent a message, as its parent. It turns an agent that is off on again, and does not wait.
+   *
+   * @param child The agent's name.
+   * @param text The message, sent as it is.
+   * @returns Once Malachite has it.
+   */
+  async ask(child: string, text: string): Promise<void> {
+    await this.call('ask_child', { agent: `@${child}`, text, wait: false }, ASK_TOOLS);
+  }
+
+  /**
+   * Reads the latest messages in the rooms of agents, in one session.
+   *
+   * @param agents The agents' names.
+   * @param now The time, in milliseconds since 1970.
+   * @returns The messages by agent name; an agent without a room has no entry.
+   */
+  async conversations(agents: readonly string[], now: number): Promise<Map<string, RoomMessage[]>> {
+    return this.session(async (client: Client, tools: DiscoveredTool[]): Promise<Map<string, RoomMessage[]>> => {
+      demand(tools, ROOM_TOOLS, 'Malachite does not offer this agent the tools that read its channels.');
+      const read = async (tool: (typeof ROOM_TOOLS)[number], args: ToolArguments): Promise<string> =>
+        answerText(await this.request(client, tool, args));
+      const rooms: Map<string, AgentRoom> = parseRooms(await read('list_channels', {}));
+      const conversations = new Map<string, RoomMessage[]>();
+      for (const agent of agents) {
+        const room = rooms.get(agent);
+        if (!room) continue;
+        const reply = await read('read_channel', { ...room, limit: ROOM_MESSAGES, ids: true });
+        conversations.set(agent, parseRoomMessages(reply, now));
+      }
+      return conversations;
+    });
+  }
+
+  /** Calls a tool the bot itself relies on and gives back its text. A refusal is a {@link MalachiteError}. */
+  private async call(
+    tool: SpawnTool | (typeof ASK_TOOLS)[number],
+    args: ToolArguments,
+    needed: readonly string[] = SPAWN_TOOLS,
+  ): Promise<string> {
+    return answerText(
+      await this.invoke(
+        tool,
+        args,
+        needed,
+        'Malachite does not offer this agent the spawn tools. Check MALACHITE_AGENT_ID and that the agent may spawn agents.',
+      ),
     );
-    // Malachite's own refusals say what to do, for example that the agent is offline.
-    if (isError) throw new MalachiteError(`Malachite refused: ${text}`);
-    return text;
+  }
+
+  /** Calls a tool in an open session, blanking the bot's keys out of the answer. */
+  private async request(client: Client, tool: string, args: ToolArguments): Promise<ToolResult> {
+    const answer = await client.callTool({ name: tool, arguments: args }, { timeout: CALL_TIMEOUT_MS });
+    const result = resultSchema.parse(answer);
+    const text = result.content.map((part: (typeof result.content)[number]): string => part.text ?? '').join('');
+    return { text: redactSecrets(text, this.options.secrets ?? []), isError: result.isError };
   }
 
   /** Calls `tool` in a session in which all of `needed` are listed; `missing` says what it means when they are not. */
@@ -196,13 +268,9 @@ export class Malachite {
     let sent = false;
     try {
       return await this.session(async (client: Client, tools: DiscoveredTool[]): Promise<ToolResult> => {
-        const offered = new Set(tools.map((listed: DiscoveredTool): string => listed.name));
-        if (!needed.every((name: string): boolean => offered.has(name))) throw new MalachiteError(missing);
+        demand(tools, needed, missing);
         sent = true;
-        const answer = await client.callTool({ name: tool, arguments: args }, { timeout: CALL_TIMEOUT_MS });
-        const result = resultSchema.parse(answer);
-        const text = result.content.map((part: (typeof result.content)[number]): string => part.text ?? '').join('');
-        return { text: redactSecrets(text, this.options.secrets ?? []), isError: result.isError };
+        return this.request(client, tool, args);
       });
     } catch (cause) {
       // A call that only reads can simply be made again.

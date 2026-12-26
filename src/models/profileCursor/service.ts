@@ -3,7 +3,12 @@ import type { Prisma } from '../../generated/prisma/client';
 import type { ProfileCursor } from './domain';
 import type { FindProfileCursorInput, SaveProfileCursorInput } from './dto';
 import { ProfileCursorValidationError } from './errors';
-import { countProfileCursors, findProfileCursorByChannelId, upsertProfileCursor } from './repository';
+import {
+  countProfileCursors,
+  deleteProfileCursors,
+  findProfileCursorByChannelId,
+  upsertProfileCursor,
+} from './repository';
 import { findProfileCursorInputSchema, saveProfileCursorInputSchema } from './schema';
 
 /** Returns the input as Zod accepts it, or throws {@link ProfileCursorValidationError}. */
@@ -42,6 +47,16 @@ export async function getProfileCursor(
 ): Promise<ProfileCursor | undefined> {
   const { channelId } = validate(findProfileCursorInputSchema, input);
   return findProfileCursorByChannelId(db, channelId);
+}
+
+/**
+ * Forgets how far every channel has been gone through: each starts anew at the next message seen.
+ *
+ * @param db The connection.
+ * @returns Once they are gone.
+ */
+export async function clearProfileCursors(db: Prisma.TransactionClient): Promise<void> {
+  await deleteProfileCursors(db);
 }
 
 /**

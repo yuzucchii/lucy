@@ -1,4 +1,4 @@
-import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Options } from 'seyfert';
+import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Middlewares, Options } from 'seyfert';
 import { z } from 'zod';
 import { spawnCard } from '../discord/confirmCard';
 import { explain } from '../discord/explain';
@@ -28,6 +28,7 @@ const inputSchema = z.object({
   integrationTypes: ['GuildInstall'],
 })
 @Options(options)
+@Middlewares(['adminsOnly'])
 /** `/spawn`: the owner or an admin proposes a task for a new agent, to be confirmed with a button. */
 export default class SpawnCommand extends Command {
   /**

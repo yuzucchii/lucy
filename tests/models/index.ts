@@ -1,3 +1,4 @@
+export * from './agentChannel';
 export * from './allowedUser';
 export * from './channel';
 export * from './channelSync';

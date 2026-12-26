@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
+import type { AccessList } from './access';
 import { Refusal } from './refusal';
 
 /** Where the personality lives and who may change it. */
@@ -9,8 +10,8 @@ export interface SoulOptions {
   path: string;
   /** The starter personality, used while there is no own file. */
   examplePath: string;
-  /** The Discord user who may read and change the personality; undefined: nobody may. */
-  ownerId: string | undefined;
+  /** Says who the owner is: only they may read and change the personality. */
+  access: Pick<AccessList, 'require'>;
   /** The most characters that go into a prompt. */
   maxChars: number;
 }
@@ -38,10 +39,10 @@ async function readIfThere(path: string): Promise<string | undefined> {
  */
 export class Soul {
   /**
-   * @param options The files, the owner and the size limit.
+   * @param options The files, the access list and the size limit.
    */
   constructor(
-    /** The files, the owner and the size limit. */
+    /** The files, the access list and the size limit. */
     private readonly options: SoulOptions,
   ) {}
 
@@ -130,8 +131,6 @@ export class Soul {
 
   /** Refuses everyone but the owner. */
   private authorize(userId: string): void {
-    if (this.options.ownerId === undefined || userId !== this.options.ownerId) {
-      throw new Refusal('Only the owner of this bot may see or change its personality.');
-    }
+    this.options.access.require(userId, 'owner');
   }
 }

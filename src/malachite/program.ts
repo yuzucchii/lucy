@@ -20,6 +20,12 @@ export interface ProgramOptions {
   maxBytes?: number;
 }
 
+/** What a run gave, with what it wrote to its standard output kept apart from its messages. */
+export interface ProgramOutput extends ToolResult {
+  /** The standard output alone, redacted, for reading. */
+  stdout: string;
+}
+
 const TIMEOUT_MS = 60_000;
 const MAX_BYTES = 1_000_000;
 /** Variables named like this hold a secret. */
@@ -61,9 +67,20 @@ export class Program {
    * @param args Its arguments, one per element.
    * @returns What it printed; `isError` when it failed or was stopped. Rejects when it cannot be started.
    */
-  run(args: readonly string[]): Promise<ToolResult> {
+  async run(args: readonly string[]): Promise<ToolResult> {
+    const { text, isError } = await this.output(args);
+    return { text, isError };
+  }
+
+  /**
+   * Runs the program once, for a caller that reads what it prints.
+   *
+   * @param args Its arguments, one per element.
+   * @returns As {@link Program.run}, and the standard output by itself.
+   */
+  output(args: readonly string[]): Promise<ProgramOutput> {
     const { command, commandArgs = [], notStarted, timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES } = this.options;
-    return new Promise((resolve: (result: ToolResult) => void, reject: (error: Error) => void): void => {
+    return new Promise((resolve: (result: ProgramOutput) => void, reject: (error: Error) => void): void => {
       const child = execFile(
         command,
         [...commandArgs, ...args],
@@ -88,7 +105,7 @@ export class Program {
             return;
           }
           const text = redactSecrets([printed, note].filter(Boolean).join('\n'), this.secrets);
-          resolve({ text: text || '(no output)', isError: error !== null });
+          resolve({ text: text || '(no output)', isError: error !== null, stdout: redactSecrets(stdout, this.secrets) });
         },
       );
       // Nothing can be typed: a program that asks finds the input closed.

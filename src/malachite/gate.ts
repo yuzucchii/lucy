@@ -9,9 +9,9 @@ import type { DiscoveredTool, Malachite, ToolResult } from './client';
 import { classifyCommand, type Verdict } from './cliPolicy';
 import { CLI_TOOL, cliTool, readCliArguments } from './cliTool';
 import { formatCommand, splitCommandLine } from './commandLine';
-import { type GitPush, PUSH_DEFINITION, PUSH_TOOL, readPushArguments } from './push';
-import { type ChildAgent, parseSpawnedName } from './replies';
-import type { ProposedCall } from './toolLoop';
+import { type GitPush, type PreparedPush, PUSH_DEFINITION, PUSH_TOOL, readPushArguments } from './push';
+import { type ChildAgent, parseSpawnedName, type RoomMessage } from './replies';
+import type { HeldCall, ProposedCall } from './toolLoop';
 import { isReadOnly } from './toolPolicy';
 
 /** What the gate to Malachite is made of. */
@@ -38,6 +38,14 @@ export interface AgentStatus extends ChildAgent {
   report?: string;
 }
 
+/** The agents the bot started, sorted by whether Malachite still has them. */
+export interface Team {
+  /** Those it has, newest first. */
+  agents: string[];
+  /** Those that are fired or no longer listed. */
+  gone: string[];
+}
+
 /** Goes on with what the model was doing, once its held call has run, and gives what to post. */
 export type Resume = (result: ToolResult) => Promise<Reply[]>;
 
@@ -54,12 +62,16 @@ export interface TypedCommand {
   result: ToolResult;
 }
 
-type Proposal = { kind: 'task'; task: string } | { kind: 'call'; call: ProposedCall; resume: Resume };
+type Proposal =
+  | { kind: 'task'; task: string }
+  | { kind: 'call'; call: ProposedCall; resume: Resume; push?: PreparedPush };
 /** A proposal as it waits: whose it is, and until when. */
 type Held = Proposal & { userId: string; expiresAt: number };
 
 /** How many of the latest agents an overview lists. */
 const LISTED = 10;
+/** The most started agents `/spawned` looks at, far more than a server has room for. */
+const MOST_AGENTS = 500;
 const BAD_ARGUMENTS = `\`${CLI_TOOL}\` takes {"args": [...]}: the arguments as a list of texts.`;
 const BAD_PUSH = `\`${PUSH_TOOL}\` takes {"project": "...", "branch": "..."}: a project name and, if wanted, a branch name.`;
 const NO_PUSH = 'This bot has no `mlc` command line, so it cannot push.';
@@ -211,19 +223,22 @@ export class MalachiteGate {
   }
 
   /**
-   * Holds a tool call for confirmation. Nothing is run.
+   * Holds a tool call for confirmation. Nothing is run, except that a push is prepared: the project is exported and
+   * its commit made, so that what would be deleted can be shown. Nothing is pushed.
    *
    * @param userId Who asked for what led to it.
    * @param call The tool and its arguments.
    * @param resume What goes on once it has run.
-   * @returns The id that confirms it.
+   * @returns The id that confirms it, and the prepared push if it is one.
    */
-  proposeCall(userId: string, call: ProposedCall, resume: Resume): string {
+  async proposeCall(userId: string, call: ProposedCall, resume: Resume): Promise<HeldCall> {
     this.options.access.require(userId, 'admin');
     const verdict = this.judge(userId, call);
     if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
     // A copy, so that what runs is what was shown.
-    return this.hold(userId, { kind: 'call', call: structuredClone(call), resume });
+    const shown = structuredClone(call);
+    const push = shown.tool === PUSH_TOOL ? await this.preparePush(shown.args) : undefined;
+    return { id: this.hold(userId, { kind: 'call', call: shown, resume, push }), push };
   }
 
   /**
@@ -250,7 +265,7 @@ export class MalachiteGate {
       return { kind: 'spawned', name };
     }
     const { tool, args } = held.call;
-    const result = await this.run(held.call);
+    const result = held.push ? await this.publisher().push(held.push) : await this.run(held.call);
     // Agents the model started show up in /agents like those of /spawn.
     const name = tool === 'spawn_agent' && !result.isError ? parseSpawnedName(result.text) : undefined;
     if (name) await this.options.log.add(name, this.now());
@@ -314,18 +329,74 @@ export class MalachiteGate {
     return agents.map((agent: AgentStatus): AgentStatus => ({ ...agent, report }));
   }
 
+  /**
+   * Says which of the agents the bot started Malachite still has. Agents the bot did not start are never among them.
+   *
+   * @param userId Who asks; the owner.
+   * @returns The agents.
+   */
+  async team(userId: string): Promise<Team> {
+    this.options.access.require(userId, 'owner');
+    const malachite = this.mcp();
+    const started = await this.options.log.latest(MOST_AGENTS);
+    if (!started.length) return { agents: [], gone: [] };
+    const listed = await malachite.children();
+    const there = new Set(
+      listed.flatMap((child: ChildAgent): string[] => (child.status === 'fired' ? [] : [child.name])),
+    );
+    return {
+      agents: started.filter((name: string): boolean => there.has(name)),
+      gone: started.filter((name: string): boolean => !there.has(name)),
+    };
+  }
+
+  /**
+   * Sends an agent the bot started a message, as the user typed it. No confirmation: they typed it themselves.
+   *
+   * @param userId Who typed it; the owner or an admin.
+   * @param agent The agent's name.
+   * @param text The message.
+   * @returns Once Malachite has it.
+   */
+  async tell(userId: string, agent: string, text: string): Promise<void> {
+    this.options.access.require(userId, 'admin');
+    if (!(await this.options.log.has(agent))) throw new Refusal('The bot did not start an agent of that name.');
+    await this.mcp().ask(agent, text);
+  }
+
+  /**
+   * Reads what is in the rooms of agents the bot started, for posting their replies to their channels. It only reads,
+   * and what it gives goes where only the owner and admins look, so it takes no user.
+   *
+   * @param agents The agents' names; any the bot did not start is left out.
+   * @returns The messages by agent name.
+   */
+  async conversations(agents: readonly string[]): Promise<Map<string, RoomMessage[]>> {
+    const started: string[] = [];
+    for (const agent of agents) if (await this.options.log.has(agent)) started.push(agent);
+    if (!started.length) return new Map();
+    return this.mcp().conversations(started, this.now());
+  }
+
   /** Runs a call where it belongs. Whether it may is the caller's to check. */
   private async run({ tool, args }: ProposedCall): Promise<ToolResult> {
-    if (tool === PUSH_TOOL) {
-      const request = readPushArguments(args);
-      if (!request) throw new Refusal(BAD_PUSH);
-      if (!this.options.push) throw new Refusal(NO_PUSH);
-      return this.options.push.push(request);
-    }
     if (tool !== CLI_TOOL) return this.mcp().run(tool, args);
     const words = readCliArguments(args);
     if (!words) throw new Refusal(BAD_ARGUMENTS);
     return this.cli().run(words);
+  }
+
+  /** Prepares the push these arguments ask for. */
+  private preparePush(args: ProposedCall['args']): Promise<PreparedPush> {
+    const request = readPushArguments(args);
+    if (!request) throw new Refusal(BAD_PUSH);
+    return this.publisher().prepare(request);
+  }
+
+  /** What pushes. */
+  private publisher(): GitPush {
+    if (!this.options.push) throw new Refusal(NO_PUSH);
+    return this.options.push;
   }
 
   /** Keeps a proposal until it is confirmed, cancelled or too old, and gives its id. */

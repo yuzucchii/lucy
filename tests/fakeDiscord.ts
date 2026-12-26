@@ -18,15 +18,20 @@ import { createClient } from '../src/client';
 import AccessCommand from '../src/commands/access';
 import AgentsCommand from '../src/commands/agents';
 import AskCommand from '../src/commands/ask';
+import InitCommand from '../src/commands/init';
 import MlcCommand from '../src/commands/mlc';
 import ProfileCommand from '../src/commands/profile';
 import PushCommand from '../src/commands/push';
 import SoulCommand from '../src/commands/soul';
 import SpawnCommand from '../src/commands/spawn';
+import SpawnedCommand from '../src/commands/spawned';
 import MalachiteConfirm from '../src/components/malachiteConfirm';
 import SoulEdit from '../src/components/soulEdit';
 import { DEFAULT_SOUL_PATH, DEFAULT_TOOL_REASONING_EFFORT, SOUL_EXAMPLE_FILE } from '../src/config';
+import botReady from '../src/events/botReady';
 import channelDelete from '../src/events/channelDelete';
+import guildCreate from '../src/events/guildCreate';
+import rawGuildCreate from '../src/events/rawGuildCreate';
 import messageCreate from '../src/events/messageCreate';
 import messageDelete from '../src/events/messageDelete';
 import messageDeleteBulk from '../src/events/messageDeleteBulk';
@@ -229,7 +234,7 @@ function fakeModel(): FakeModel {
  * @param options Malachite, the clock and another owner id than {@link OWNER}'s, or none, where a test needs them;
  *   who is allowed besides the owner ({@link ALICE} and {@link BOB} as members unless said), and where the data is.
  *   With `validateOptions: false` the fake Discord passes on options beyond their declared limits, to test what the
- *   bot does with them.
+ *   bot does with them. `botPermissions` gives the bot a role with those, besides what everyone may do.
  * @returns The fake server, the bot and ways to act on them.
  */
 export async function setup(
@@ -243,9 +248,12 @@ export async function setup(
     allowed?: readonly (readonly [ApiUser, GrantableLevel])[];
     databasePath?: string;
     profilesPath?: string;
+    profilesOn?: boolean;
+    relayMs?: number;
+    botPermissions?: bigint;
   } = {},
 ): Promise<TestWorld> {
-  const { validateOptions, allowed = MEMBERS, ...serviceOptions } = options;
+  const { validateOptions, allowed = MEMBERS, botPermissions, ...serviceOptions } = options;
   const world = mockWorld();
   const botUser = world.botUser({ id: BOT, username: 'helper' });
   const guild = world.registerGuild();
@@ -264,7 +272,11 @@ export async function setup(
   world.registerMember(guild.id, { user: BOB, roles: [staffRole.id] });
   world.registerMember(guild.id, { user: OWNER });
   world.registerMember(guild.id, { user: STRANGER });
-  world.registerBotMember(guild.id);
+  const botRoles =
+    botPermissions === undefined
+      ? []
+      : [world.registerRole(guild.id, { name: 'helper', permissions: String(botPermissions) }).id];
+  world.registerBotMember(guild.id, { roles: botRoles });
   const privateThread = world.registerThread(general.id, { name: 'surprise', type: 12 });
   world.registerThreadMember(privateThread.id, BOB.id);
   // History from before the bot started, only reachable through the REST backfill.
@@ -306,6 +318,8 @@ export async function setup(
     commands: [
       AskCommand,
       SpawnCommand,
+      SpawnedCommand,
+      InitCommand,
       AgentsCommand,
       SoulCommand,
       MlcCommand,
@@ -314,7 +328,17 @@ export async function setup(
       ProfileCommand,
     ],
     components: [MalachiteConfirm, SoulEdit],
-    events: [messageCreate, messageUpdate, messageDelete, messageDeleteBulk, channelDelete, threadDelete],
+    events: [
+      botReady,
+      rawGuildCreate,
+      guildCreate,
+      messageCreate,
+      messageUpdate,
+      messageDelete,
+      messageDeleteBulk,
+      channelDelete,
+      threadDelete,
+    ],
     onCommandError: 'throw',
   });
 

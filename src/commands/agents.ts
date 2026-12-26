@@ -1,4 +1,4 @@
-import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Options } from 'seyfert';
+import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Middlewares, Options } from 'seyfert';
 import { z } from 'zod';
 import { explain } from '../discord/explain';
 import { NO_MENTIONS } from '../discord/reply';
@@ -27,6 +27,7 @@ function describe({ name, status, summary, report }: AgentStatus): string {
   integrationTypes: ['GuildInstall'],
 })
 @Options(options)
+@Middlewares(['adminsOnly'])
 /** `/agents`: the owner or an admin looks at the agents the bot started. */
 export default class AgentsCommand extends Command {
   /**

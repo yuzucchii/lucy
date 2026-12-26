@@ -7,7 +7,13 @@ import { callCard } from '../src/discord/confirmCard';
 import type { ChatMessage, Complete, CompletionOptions, ModelReply, ToolDefinition } from '../src/llm/gateway';
 import { type DiscoveredTool, Malachite, type ToolResult } from '../src/malachite/client';
 import type { Verdict } from '../src/malachite/cliPolicy';
-import { type LoopTurn, type ProposedCall, runToolLoop, type ToolLoopLimits } from '../src/malachite/toolLoop';
+import {
+  type HeldCall,
+  type LoopTurn,
+  type ProposedCall,
+  runToolLoop,
+  type ToolLoopLimits,
+} from '../src/malachite/toolLoop';
 import { isReadOnly } from '../src/malachite/toolPolicy';
 import { ALICE, BOB, OWNER, setup, type Source, type TestWorld } from './fakeDiscord';
 import { type FakeEntry, type FakeMalachite, fakeMalachite, readCard } from './fakeMalachite';
@@ -60,9 +66,16 @@ describe('the model using Malachite for the owner', () => {
     expect(system).toContain('you have Malachite tools');
     expect(system).not.toContain('cannot look at or start');
     // Every tool the server lists, except the permission prompt of another program.
-    expect(offered(first?.options).sort()).toEqual(
-      ['list_channels', 'list_children', 'notes__wipe', 'post_message', 'read_channel', 'read_file', 'spawn_agent'],
-    );
+    expect(offered(first?.options).sort()).toEqual([
+      'ask_child',
+      'list_channels',
+      'list_children',
+      'notes__wipe',
+      'post_message',
+      'read_channel',
+      'read_file',
+      'spawn_agent',
+    ]);
     // Thinking starts only once tools are in use.
     expect(first?.options?.reasoningEffort).toBeUndefined();
     expect(second?.options?.reasoningEffort).toBe('high');
@@ -112,7 +125,7 @@ describe('the model using Malachite for the owner', () => {
     expect(world.sent().at(-1)?.allowed_mentions).toMatchObject({ parse: [] });
 
     const stranger = await press(ALICE, card.confirm);
-    expect(stranger.followups[0]?.content).toContain('Only the owner');
+    expect(stranger.content).toContain('Only the owner');
     expect(called()).toEqual([]);
 
     const result = await press(OWNER, card.confirm);
@@ -291,7 +304,7 @@ describe('the tool loop', () => {
       // Every call of these tests only reads.
       judge: (): Verdict => ({ kind: 'read' }),
       read,
-      propose: (): string => {
+      propose: (): Promise<HeldCall> => {
         throw new Error('Nothing here changes anything.');
       },
     });
@@ -373,11 +386,11 @@ describe('what may run unasked', () => {
 
 describe('the card of a tool call', () => {
   test('escapes what cannot be seen and attaches what does not fit', () => {
-    const hidden = callCard('1', { tool: 'post_message', args: { text: 'a\u202eb\u200b' } });
+    const hidden = callCard({ id: '1' }, { tool: 'post_message', args: { text: 'a\u202eb\u200b' } });
     expect(hidden.content).toContain('a\\u202eb\\u200b');
 
     const args = { text: 'long '.repeat(600) };
-    const long = callCard('1', { tool: 'post_message', args });
+    const long = callCard({ id: '1' }, { tool: 'post_message', args });
     expect(long.content).toContain('Tool: `post_message`');
     expect(long.content.length).toBeLessThanOrEqual(2000);
     expect(JSON.parse(String(long.files[0]?.data.resolvable))).toEqual(args);

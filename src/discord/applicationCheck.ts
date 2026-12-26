@@ -6,7 +6,10 @@ const APPLICATION_URL = 'https://discord.com/api/v10/applications/@me';
 /** The form Discord asks clients of its API to identify themselves in. */
 const USER_AGENT = 'DiscordBot (https://seyfert.dev, 1.0.0)';
 
-const applicationSchema = z.object({ bot_public: z.boolean() });
+const applicationSchema = z.object({
+  bot_public: z.boolean(),
+  interactions_endpoint_url: z.string().nullish(),
+});
 
 /** How the question is sent: `fetch`, or a stand-in for it. */
 export type FetchApplication = (
@@ -22,15 +25,23 @@ const PUBLIC_BOT = [
   'Then start the bot again.',
 ].join('\n');
 
+const ENDPOINT_SET = [
+  'The bot did not start: its Discord application has an "Interactions Endpoint URL", so Discord sends every slash',
+  'command there and none to this bot: each would answer "The application did not respond".',
+  'Open https://discord.com/developers/applications, choose the application, under "General Information" empty',
+  '"Interactions Endpoint URL", save, and start the bot again.',
+].join('\n');
+
 /**
- * Starts the bot only when its application is private. When that cannot be found out, it does not start either.
+ * Starts the bot only when its application is private and Discord sends it the commands people run. When that
+ * cannot be found out, it does not start either.
  *
  * @param token The bot's token.
  * @param fetchApplication How Discord is asked.
  * @param start Starts the bot.
  * @returns Once it has started. Throws a {@link Refusal} that says what to do when it is not started.
  */
-export async function startIfPrivate(
+export async function startIfApplicationFits(
   token: string,
   fetchApplication: FetchApplication,
   start: () => Promise<void>,
@@ -51,5 +62,6 @@ export async function startIfPrivate(
     throw new Refusal('The bot did not start: Discord did not say whether its application is public.');
   }
   if (application.data.bot_public) throw new Refusal(PUBLIC_BOT);
+  if (application.data.interactions_endpoint_url) throw new Refusal(ENDPOINT_SET);
   await start();
 }

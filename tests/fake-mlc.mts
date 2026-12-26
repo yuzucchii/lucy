@@ -1,9 +1,23 @@
 // A stand-in for `mlc mcp`: newline-delimited JSON-RPC on stdio, answering in the formats of Malachite's tools.
 // Usage: fake-mlc.mts <log file> mcp --agent <id> --no-autostart
 // The agent id chooses the behaviour: `ag_no_spawn` is offered no tools, `ag_offline` is refused.
-import { appendFileSync, readFileSync } from 'node:fs';
+// A `world.json` next to the log, when a test writes one, holds the agents there are and what is in their rooms.
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
+
+const worldSchema = z.object({
+  agents: z.array(
+    z.object({
+      name: z.string(),
+      status: z.string(),
+      messages: z.array(z.object({ id: z.string(), author: z.string(), state: z.string(), body: z.string() })),
+    }),
+  ),
+});
+type World = z.infer<typeof worldSchema>;
+type WorldAgent = World['agents'][number];
 
 const entrySchema = z.object({ call: z.string().optional() });
 const requestSchema = z.object({
@@ -18,6 +32,7 @@ const requestSchema = z.object({
 const toolSchema = z.enum([
   'spawn_agent',
   'list_children',
+  'ask_child',
   'read_channel',
   'list_channels',
   'post_message',
@@ -38,13 +53,17 @@ const spawned = (): string[] =>
     .filter((line: string): boolean => entrySchema.parse(JSON.parse(line)).call === 'spawn_agent')
     .map((_: string, i: number): string => `kid-${i + 1}`);
 
-const table = (names: string[]): string => {
+const worldPath = join(dirname(logPath), 'world.json');
+const world = (): World | undefined =>
+  existsSync(worldPath) ? worldSchema.parse(JSON.parse(readFileSync(worldPath, 'utf8'))) : undefined;
+
+const table = (names: string[], statusOf: (name: string) => string = (): string => 'finished'): string => {
   if (!names.length) return 'You have not spawned any agents.';
   const header = ['NAME', 'MODEL', 'STATUS'] as const;
   const rows = [
     { cells: header, summary: 'SUMMARY' },
     ...names.map((name: string) => ({
-      cells: [`@${name}`, 'claude-code:haiku', 'finished'] as const,
+      cells: [`@${name}`, 'claude-code:haiku', statusOf(name)] as const,
       summary: 'Fixed the bug.',
     })),
   ];
@@ -73,12 +92,49 @@ const room = (channel: unknown): string => {
   ].join('\n');
 };
 
+/** The title of the forum post Malachite gives a started agent. */
+const title = ({ name }: WorldAgent): string => `${name}: the task of "${name}"`;
+
+/** `list_channels` as Malachite writes it. A fired agent's post stays, without the agent. */
+const channels = ({ agents }: World): string =>
+  [
+    '#general — talk — agents: mcp-test (you)',
+    `▤ spawned (forum, ${agents.length} posts) — Agents started by agents`,
+    ...agents.map(
+      (listed: WorldAgent): string =>
+        `    - "${title(listed)}"${listed.status === 'fired' ? '' : ` — agents: ${listed.name} [offline]`}`,
+    ),
+  ].join('\n');
+
+/** `read_channel` with ids, of one agent's post. */
+const post = ({ agents }: World, thread: unknown): string => {
+  const found = agents.find((listed: WorldAgent): boolean => title(listed) === thread);
+  if (!found) return `no post \`${String(thread)}\` in forum \`spawned\``;
+  const lines = found.messages.map(({ id, author, state, body }: WorldAgent['messages'][number]): string => {
+    const note = state === 'complete' ? '' : ` (${state})`;
+    return `${id} [1m ago] ${author}${note}: ${body}\n`;
+  });
+  return `--- spawned / "${title(found)}": last ${lines.length} message(s) ---\n${lines.join('')}`;
+};
+
 const answer: Record<z.infer<typeof toolSchema>, (input: Record<string, unknown>) => string> = {
   spawn_agent: (): string =>
     `Spawned @${spawned().at(-1)}, a thread in the \`spawned\` forum of your project, running claude-code:haiku. It has started on the task and does not see your conversation.`,
-  list_children: (): string => table(spawned()),
-  read_channel: (input: Record<string, unknown>): string => room(input['channel']),
-  list_channels: (): string => '#general\n#spawned › login-fix: @kid-1 is working on the login bug',
+  list_children: (): string => {
+    const there = world();
+    if (!there) return table(spawned());
+    const statuses = new Map(there.agents.map(({ name, status }: WorldAgent): [string, string] => [name, status]));
+    return table([...statuses.keys()], (name: string): string => statuses.get(name) ?? '');
+  },
+  ask_child: (input: Record<string, unknown>): string => `Asked ${String(input['agent'])}.`,
+  read_channel: (input: Record<string, unknown>): string => {
+    const there = world();
+    return there && input['thread'] !== undefined ? post(there, input['thread']) : room(input['channel']);
+  },
+  list_channels: (): string => {
+    const there = world();
+    return there ? channels(there) : '#general\n#spawned › login-fix: @kid-1 is working on the login bug';
+  },
   post_message: (): string => 'Posted.',
   read_file: (): string => 'the file',
   notes__wipe: (input: Record<string, unknown>): string => 'Wiped.' + '\n-'.repeat(input['noisy'] ? 3000 : 0),

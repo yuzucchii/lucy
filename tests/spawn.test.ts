@@ -53,7 +53,7 @@ describe('starting Malachite agents from Discord', () => {
 
     for (const customId of [confirm, cancel]) {
       const result = await press(ALICE, customId);
-      expect(result.followups[0]?.content).toContain('Only the owner');
+      expect(result.content).toContain('Only the owner');
       expect(result.edits).toEqual([]);
     }
     expect(malachite.entries()).toEqual([]);

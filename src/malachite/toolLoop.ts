@@ -7,8 +7,10 @@ import type {
   ReasoningEffort,
   ToolDefinition,
 } from '../llm/gateway';
+import { Refusal } from '../refusal';
 import { type DiscoveredTool, MalachiteError, type ToolArguments, toolArgumentsSchema, type ToolResult } from './client';
 import type { Verdict } from './cliPolicy';
+import type { PreparedPush } from './push';
 
 /** A tool call with arguments that were read. */
 export interface ProposedCall {
@@ -18,12 +20,20 @@ export interface ProposedCall {
   args: ToolArguments;
 }
 
+/** A call that has been held for confirmation. */
+export interface HeldCall {
+  /** What confirms it. */
+  id: string;
+  /** For a push, what was prepared for it and will be pushed. */
+  push?: PreparedPush;
+}
+
 /** What the model said when it stopped, and the call it waits for when it needs the owner. */
 export interface LoopTurn {
   /** Its text; may be empty when a call waits. */
   text: string;
   /** The call held for confirmation. */
-  pending?: { id: string; call: ProposedCall };
+  pending?: HeldCall & { call: ProposedCall };
 }
 
 /** How far one request may go. */
@@ -52,8 +62,8 @@ export interface ToolLoopOptions {
   judge: (call: ProposedCall) => Verdict;
   /** Runs a call that only reads. */
   read: (call: ProposedCall) => Promise<ToolResult>;
-  /** Holds any other call for the owner; `resume` goes on once it has run. Gives the id that confirms it. */
-  propose: (call: ProposedCall, resume: (result: ToolResult) => Promise<LoopTurn>) => string;
+  /** Holds any other call for the owner; `resume` goes on once it has run. Refuses what cannot be held. */
+  propose: (call: ProposedCall, resume: (result: ToolResult) => Promise<LoopTurn>) => Promise<HeldCall>;
 }
 
 /** Below this no further result is worth fetching. */
@@ -146,14 +156,22 @@ export function runToolLoop(messages: readonly ChatMessage[], options: ToolLoopO
         }
         if (verdict.kind === 'confirm') {
           const { id: callId } = next;
-          const id = options.propose(call, (result: ToolResult): Promise<LoopTurn> => {
-            answerCall(callId, report(call, result));
-            return advance();
-          });
+          let held: HeldCall;
+          try {
+            held = await options.propose(call, (result: ToolResult): Promise<LoopTurn> => {
+              answerCall(callId, report(call, result));
+              return advance();
+            });
+          } catch (error) {
+            // Nothing is held: the model hears why, as of any call that failed.
+            if (!(error instanceof Refusal)) throw error;
+            answerCall(next.id, report(call, { text: error.message, isError: true }));
+            continue;
+          }
           const text = said;
           // Sent once, not again if another call of the same turn waits.
           said = '';
-          return { text, pending: { id, call } };
+          return { text, pending: { ...held, call } };
         }
         try {
           answerCall(next.id, report(call, await options.read(call)));

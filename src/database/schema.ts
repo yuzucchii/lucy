@@ -67,6 +67,22 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   'CREATE TABLE IF NOT EXISTS deleted_messages (id INTEGER PRIMARY KEY)',
   // Malachite agents the bot started for its owner.
   'CREATE TABLE IF NOT EXISTS spawned_agents (name TEXT PRIMARY KEY, started_at INTEGER NOT NULL)',
+  // The Discord channel `/spawned` made for an agent, and the last of its replies posted there.
+  `CREATE TABLE IF NOT EXISTS agent_channels (
+    channel_id TEXT PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    last_message_id TEXT,
+    UNIQUE (guild_id, agent_name)
+  )`,
+  // The channel `/init` made in a server, where the bot answers without a mention.
+  'CREATE TABLE IF NOT EXISTS lucy_channels (guild_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL UNIQUE)',
+  // What slash commands a server was last given, and when the bot joined it then.
+  `CREATE TABLE IF NOT EXISTS command_registrations (
+    guild_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    joined_at INTEGER NOT NULL
+  )`,
   // Who besides the owner may use the bot. The owner comes from the environment and is never stored here.
   `CREATE TABLE IF NOT EXISTS allowed_users (
     user_id TEXT PRIMARY KEY,

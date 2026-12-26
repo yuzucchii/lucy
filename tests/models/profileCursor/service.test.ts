@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type Database, openDatabase } from '../../../src/database';
 import type { Prisma } from '../../../src/generated/prisma/client';
 import { ProfileCursorValidationError } from '../../../src/models/profileCursor/errors';
-import { getProfileCursor, getProfileCursorCount, saveProfileCursor } from '../../../src/models/profileCursor/service';
+import {
+  clearProfileCursors,
+  getProfileCursor,
+  getProfileCursorCount,
+  saveProfileCursor,
+} from '../../../src/models/profileCursor/service';
 import { makeProfileCursor } from '../../factories/profileCursor';
 
 const GENERAL = makeProfileCursor();
@@ -39,6 +44,11 @@ describe('profileCursor service', () => {
     await expect(
       database.run((db: Prisma.TransactionClient) => getProfileCursor(db, { channelId: '' })),
     ).rejects.toThrow(ProfileCursorValidationError);
+  });
+
+  test('clearProfileCursors forgets every position', async () => {
+    await database.run(clearProfileCursors);
+    expect(await database.run(getProfileCursorCount)).toBe(0);
   });
 
   test('getProfileCursorCount counts the positions', async () => {

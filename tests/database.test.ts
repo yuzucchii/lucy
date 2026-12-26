@@ -35,8 +35,16 @@ describe('the database connection', () => {
   });
 });
 
-/** The tables that came with access levels and profiles. */
-const NEW_TABLES = ['allowed_users', 'profiles', 'profile_opt_outs', 'profile_cursors'];
+/** The tables that came with access levels, profiles, agent and lucy channels and command registration. */
+const NEW_TABLES = [
+  'command_registrations',
+  'allowed_users',
+  'profiles',
+  'profile_opt_outs',
+  'profile_cursors',
+  'agent_channels',
+  'lucy_channels',
+];
 
 const tablesSchema = z.array(z.object({ name: z.string() }));
 const countSchema = z.tuple([z.object({ n: z.coerce.number() })]);
@@ -79,6 +87,6 @@ describe('a database from before access levels and profiles', () => {
     expect(rows.messages).toBe(2);
     expect(after.map((stored: StoredMessage): string => stored.content)).toEqual(['first words', 'second words']);
     expect(counted).toEqual(rows);
-    expect(NEW_TABLES.map((table: string): number | undefined => counted[table])).toEqual([0, 0, 0, 0]);
+    expect(NEW_TABLES.map((table: string): number | undefined => counted[table])).toEqual([0, 0, 0, 0, 0, 0, 0]);
   });
 });

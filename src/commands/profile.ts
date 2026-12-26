@@ -54,7 +54,10 @@ class ViewProfile extends SubCommand {
     if (!guildId) return;
     await ctx.deferReply(true);
     try {
-      await tell(ctx, await ownProfile(ctx, guildId));
+      const off = ctx.client.services.profilesOn
+        ? ''
+        : 'Profiles are switched off on this bot: nothing new is noted, and nothing noted is used.\n';
+      await tell(ctx, `${off}${await ownProfile(ctx, guildId)}`);
     } catch (error) {
       await tell(ctx, explain(ctx.client.logger, error));
     }

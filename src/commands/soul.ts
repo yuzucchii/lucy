@@ -1,4 +1,4 @@
-import { Command, type CommandContext, Declare, MessageFlags, Options, SubCommand } from 'seyfert';
+import { Command, type CommandContext, Declare, MessageFlags, Middlewares, Options, SubCommand } from 'seyfert';
 import { explain } from '../discord/explain';
 import { NO_MENTIONS } from '../discord/reply';
 import { soulForm } from '../discord/soulForm';
@@ -59,5 +59,6 @@ class ResetSoul extends SubCommand {
   integrationTypes: ['GuildInstall'],
 })
 @Options([ViewSoul, EditSoul, ResetSoul])
+@Middlewares(['ownerOnly'])
 /** `/soul`: the owner reads, writes and resets the personality. */
 export default class SoulCommand extends Command {}

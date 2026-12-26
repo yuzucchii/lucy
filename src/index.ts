@@ -1,4 +1,5 @@
 // Everything the bot is made of. The program that runs it is `main.ts`.
+export * from './agentChannels';
 export * from './chat';
 export * from './client';
 export * from './commands';
@@ -10,11 +11,13 @@ export * from './discord';
 export * from './env';
 export * from './events';
 export * from './llm';
+export * from './lucy';
 export * from './malachite';
 export * from './models';
 export * from './refusal';
 export * from './scripts';
 export * from './search';
+export * from './serialQueue';
 export * from './services';
 export * from './soul';
 export * from './storage';

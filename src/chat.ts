@@ -12,7 +12,7 @@ import type { Complete, ReasoningEffort } from './llm/gateway';
 import type { DiscoveredTool, ToolResult } from './malachite/client';
 import type { Verdict } from './malachite/cliPolicy';
 import type { MalachiteGate } from './malachite/gate';
-import { type LoopTurn, type ProposedCall, runToolLoop } from './malachite/toolLoop';
+import { type HeldCall, type LoopTurn, type ProposedCall, runToolLoop } from './malachite/toolLoop';
 import { type Person, profileNotes } from './profiles/notes';
 import type { ProfileStore } from './profiles/profileStore';
 import { Refusal } from './refusal';
@@ -60,6 +60,8 @@ export interface ChatDependencies {
   access: AccessList;
   /** What is noted about people. */
   profiles: ProfileStore;
+  /** Whether what is noted about people is used in answers. */
+  profilesOn: boolean;
 }
 
 /** What the model may use for this asker, decided here from their user id: a member gets no tools. */
@@ -113,7 +115,7 @@ function peopleOf({ asker, question, mentioned = [] }: Invocation, messages: rea
 function replies({ text, pending }: LoopTurn, refs: Context['refs']): Reply[] {
   const answer = renderAnswer(text, refs) || (pending ? '' : 'I have nothing to say to that.');
   const said = splitMessage(answer).map((content: string): Reply => ({ content, allowed_mentions: NO_MENTIONS }));
-  return pending ? [...said, callCard(pending.id, pending.call)] : said;
+  return pending ? [...said, callCard(pending, pending.call)] : said;
 }
 
 /**
@@ -126,7 +128,7 @@ function replies({ text, pending }: LoopTurn, refs: Context['refs']): Reply[] {
  */
 export async function answerQuestion(
   client: UsingClient,
-  { store, search, history, complete, toolReasoningEffort, soul, gate, access, profiles }: ChatDependencies,
+  { store, search, history, complete, toolReasoningEffort, soul, gate, access, profiles, profilesOn }: ChatDependencies,
   invocation: Invocation,
 ): Promise<Reply[]> {
   const { guildId, channelId, asker } = invocation;
@@ -177,18 +179,22 @@ export async function answerQuestion(
   const { abilities, tools, notes: unavailable } = await toolsFor(gate, access, asker.id);
   notes.push(...unavailable);
 
-  const people = await profileNotes(
-    profiles,
-    peopleOf(invocation, [replyTo, ...[...recent].reverse(), ...found].filter((m) => m !== undefined)),
-    {
-      guildId,
-      readable,
-      open: new Set(await openChannelIds(client, store, guildId)),
-      channels: new Map((await store.channelsIn(guildId)).map((c: ChannelInfo): [string, ChannelInfo] => [c.id, c])),
-      destination: invocation.private ? undefined : channelId,
-    },
-    LIMITS.profileTokens,
-  );
+  const people = profilesOn
+    ? await profileNotes(
+        profiles,
+        peopleOf(invocation, [replyTo, ...[...recent].reverse(), ...found].filter((m) => m !== undefined)),
+        {
+          guildId,
+          readable,
+          open: new Set(await openChannelIds(client, store, guildId)),
+          channels: new Map(
+            (await store.channelsIn(guildId)).map((c: ChannelInfo): [string, ChannelInfo] => [c.id, c]),
+          ),
+          destination: invocation.private ? undefined : channelId,
+        },
+        LIMITS.profileTokens,
+      )
+    : '';
 
   const context = buildContext({
     abilities,
@@ -223,7 +229,7 @@ export async function answerQuestion(
     },
     judge: (call: ProposedCall): Verdict => gate.judge(asker.id, call),
     read: (call: ProposedCall): Promise<ToolResult> => gate.read(asker.id, call),
-    propose: (call: ProposedCall, resume: (result: ToolResult) => Promise<LoopTurn>): string =>
+    propose: (call: ProposedCall, resume: (result: ToolResult) => Promise<LoopTurn>): Promise<HeldCall> =>
       gate.proposeCall(asker.id, call, async (result: ToolResult): Promise<Reply[]> =>
         replies(await resume(result), context.refs),
       ),
