@@ -17,20 +17,47 @@ describe('settings of one host', () => {
         MODEL_TOOL_REASONING_EFFORT: 'medium',
         DATABASE_PATH: '/var/bot/history.db',
         SOUL_PATH: '/var/bot/SOUL.md',
+        BASH_PROFILE_PATH: ' /var/bot/bash_profile ',
         MALACHITE_MLC_PATH: '/opt/mlc',
         MALACHITE_AGENT_ID: 'ag_1',
       }),
     ).toEqual({
       discordToken: 'token',
-      gatewayApiKey: 'key',
+      replies: { mode: 'gateway', apiKey: 'key' },
       ownerId: '123456789012345678',
       model: { id: 'vendor/model', reasoningEffort: 'low', toolReasoningEffort: 'medium' },
       databasePath: '/var/bot/history.db',
       soulPath: '/var/bot/SOUL.md',
+      bashProfilePath: '/var/bot/bash_profile',
       profilesOn: true,
       mlcPath: '/opt/mlc',
       malachite: { agentId: 'ag_1', command: '/opt/mlc' },
     });
+  });
+
+  const AGENT = {
+    ...BASE,
+    REPLY_MODE: 'agent',
+    DISCORD_OWNER_ID: '123456789012345678',
+    MALACHITE_AGENT_ID: 'ag_1',
+  };
+
+  test('ask for the gateway key too when a Malachite agent answers the owner, for everyone else', () => {
+    expect(readEnv({ ...AGENT, REPLY_MODE: ' Agent ' }).replies).toEqual({
+      mode: 'agent',
+      apiKey: 'key',
+      agentId: 'ag_1',
+      command: 'mlc',
+    });
+    expect(() => readEnv({ ...AGENT, AI_GATEWAY_API_KEY: '' })).toThrow('AI_GATEWAY_API_KEY');
+    expect(readEnv({ ...AGENT, MALACHITE_MLC_PATH: '/opt/mlc' }).replies).toMatchObject({ command: '/opt/mlc' });
+  });
+
+  test('refuse replies by an agent without an owner to answer or an agent on this machine', () => {
+    expect(() => readEnv({ ...AGENT, DISCORD_OWNER_ID: '' })).toThrow('DISCORD_OWNER_ID');
+    expect(() => readEnv({ ...AGENT, MALACHITE_AGENT_ID: '' })).toThrow('MALACHITE_AGENT_ID');
+    const remote = { ...AGENT, MALACHITE_AGENT_ID: '', MALACHITE_MCP_URL: 'http://localhost:1/mcp' };
+    expect(() => readEnv(remote)).toThrow('MALACHITE_AGENT_ID');
   });
 
   test('name no owner unless the host does', () => {
@@ -46,6 +73,7 @@ describe('settings of one host', () => {
   });
 
   test.each([
+    ['REPLY_MODE', 'openai'],
     ['PROFILES', 'false'],
     ['DISCORD_OWNER_ID', 'alice'],
     ['DISCORD_OWNER_ID', '1234'],

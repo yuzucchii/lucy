@@ -1,7 +1,7 @@
 import { type Client, type ParseClient, SeyfertError, type UsingClient } from 'seyfert';
 import { AccessList } from './access';
 import { type AgentChannelClient, AgentChannels } from './agentChannels';
-import { type ChatDependencies } from './chat';
+import type { ChatDependencies, GatewayModel } from './chat';
 import {
   CONFIRM_MS,
   LIMITS,
@@ -14,16 +14,18 @@ import { openDatabase } from './database';
 import { CommandRegistrar, type RegistrarClient } from './discord/commandRegistrar';
 import { type FetchPage, HistorySync } from './discord/history';
 import { type ReadableMessage, toStoredMessage } from './discord/record';
-import type { Complete, ReasoningEffort } from './llm/gateway';
 import { type LucyClient, LucyRoom } from './lucy';
 import type { MlcCli } from './malachite/cli';
 import type { Malachite } from './malachite/client';
 import { MalachiteGate } from './malachite/gate';
 import type { GitPush } from './malachite/push';
+import { ReplyAgent, type ReplyAgentOptions } from './malachite/replyAgent';
+import type { Shell } from './malachite/shell';
 import { clearProfileCursors } from './models/profileCursor';
 import { ProfileLearner } from './profiles/learner';
 import { ProfileStore } from './profiles/profileStore';
 import { MessageSearch } from './search/messageSearch';
+import { loadSkills } from './skills';
 import { Soul } from './soul';
 import { AgentChannelStore } from './storage/agentChannelStore';
 import { CommandRegistrationStore } from './storage/commandRegistrationStore';
@@ -59,18 +61,25 @@ export interface ServiceOptions {
   profilesOn?: boolean;
   /** The owner's personality file and the starter one. */
   soul: { path: string; examplePath: string };
+  /** The folder of the guides to the model's tools. */
+  skillsPath: string;
   /** The Discord user with the owner level; undefined: nobody has it. */
   ownerId: string | undefined;
-  /** How long the model may think after a tool call. */
-  toolReasoningEffort: ReasoningEffort;
-  /** Asks the model. */
-  complete: Complete;
+  /** The model at the gateway. */
+  model: GatewayModel;
+  /**
+   * The Malachite agent that answers the owner in the model's place. With it, only the owner starts and messages
+   * agents; everyone else who is allowed is answered by the model.
+   */
+  replyAgent?: Omit<ReplyAgentOptions, 'access'>;
   /** The MCP connection to Malachite; absent when no agent id is set. */
   malachite?: Malachite;
   /** Malachite's command line. */
   cli?: MlcCli;
   /** What pushes a project to its remote. */
   push?: GitPush;
+  /** The shell the owner may have commands run in. */
+  shell?: Shell;
   /** How long to rest between two looks for what agents have said; {@link RELAY_MS} when absent. */
   relayMs?: number;
   /** The clock, in milliseconds; the system's when absent. */
@@ -101,7 +110,10 @@ export async function createServices(
   const database = await openDatabase(options.databasePath);
   const store = new MessageStore(database);
   const access = await AccessList.open(database, options.ownerId);
+  const { model } = options;
+  const replyAgent = options.replyAgent && new ReplyAgent({ ...options.replyAgent, access });
   const soul = new Soul({ ...options.soul, access, maxChars: SOUL_MAX_CHARS });
+  const skills = await loadSkills(options.skillsPath);
   const profiles = new ProfileStore({
     directory: options.profilesPath,
     database,
@@ -112,8 +124,10 @@ export async function createServices(
     malachite: options.malachite,
     cli: options.cli,
     push: options.push,
+    shell: options.shell,
     log: new SpawnLog(database),
     access,
+    workLevel: replyAgent ? 'owner' : 'admin',
     confirmMs: CONFIRM_MS,
     now: options.now,
   });
@@ -132,15 +146,16 @@ export async function createServices(
     onBackgroundError: (channelId: string, error: unknown): void =>
       client.logger.error(`Stopped reading older history of channel ${channelId}:`, error),
   });
-  const { complete, toolReasoningEffort, profilesOn = true } = options;
+  const { profilesOn = true } = options;
   // Forgotten while off, so that what is written meanwhile is not gone through once profiles are on again.
   if (!profilesOn) await database.run(clearProfileCursors);
+  // Notes are written by the model at the gateway, whoever answers the owner.
   const learner = profilesOn
     ? new ProfileLearner({
         store,
         profiles,
         database,
-        complete,
+        complete: model.complete,
         isBot: (userId: string): Promise<boolean> => isNoPerson(client, userId),
         batch: LIMITS.profileBatch,
         window: LIMITS.profileWindow,
@@ -165,9 +180,10 @@ export async function createServices(
     store,
     search,
     history,
-    complete,
-    toolReasoningEffort,
+    model,
+    replyAgent,
     soul,
+    skills,
     gate,
     access,
     profiles,

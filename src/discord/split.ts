@@ -1,6 +1,19 @@
 /** The most characters Discord takes in one message. */
 export const DISCORD_MESSAGE_LIMIT = 2000;
 
+/** The most that is shown of a text of which only the start is of use. */
+const EXCERPT = 200;
+
+/**
+ * The start of a text, marked when it goes on. For a reason or a title, never for what is to be confirmed.
+ *
+ * @param text The text.
+ * @returns At most its first 200 characters.
+ */
+export function excerpt(text: string): string {
+  return text.length > EXCERPT ? `${text.slice(0, EXCERPT).toWellFormed()}…` : text;
+}
+
 /** An opening or closing code fence, possibly inside a quote. */
 const FENCE = /^(> )?```([^`\s]*)/;
 

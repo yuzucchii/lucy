@@ -18,6 +18,18 @@ if (command === '--help') {
 } else if (command === 'grep demo leak') {
   console.log('.env:1:DISCORD_API_KEY=abcdefgh12345678\nthe key is sk-proj-abcdefghijklmnop1234');
   console.error('and the gateway key is plain-gateway-value');
+} else if (command === 'workflow --help') {
+  console.log('Usage: mlc workflow [OPTIONS] <COMMAND>\n\nCommands:\n  ls    Workflows\n  show  One workflow');
+} else if (command === 'help workflow status' || command === 'help nonsense') {
+  console.error(`error: unrecognized subcommand '${args.at(-1)}'\n\nFor more information, try '--help'.`);
+  process.exitCode = 2;
+} else if (command === 'workflow show') {
+  console.error('error: the following required arguments were not provided:\n  <ID>');
+  process.exitCode = 2;
+} else if (command === 'workflow ls') {
+  console.log('selene-import  phase 2 of 3');
+} else if (command === 'workflow show selene-import') {
+  console.log('selene-import: waits for your decision');
 } else if (command === 'status --nope') {
   console.error("error: unexpected argument '--nope' found");
   process.exitCode = 2;

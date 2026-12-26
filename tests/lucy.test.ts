@@ -183,9 +183,10 @@ describe('/init', () => {
     const held = new Promise<void>((done: () => void): void => {
       release = done;
     });
-    const { complete } = world.services;
+    const gateway = world.services.model;
+    const { complete } = gateway;
     const asked = vi
-      .spyOn(world.services, 'complete')
+      .spyOn(gateway, 'complete')
       .mockImplementation(async (messages: ChatMessage[], options?: CompletionOptions): Promise<ModelReply> => {
         await held;
         return complete(messages, options);

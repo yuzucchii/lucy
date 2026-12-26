@@ -17,7 +17,7 @@ export const membersOnly = createMiddleware<void>(({ context, next, stop }) => {
     return;
   }
   context.client.logger.warn(
-    `Did not answer Discord user ${context.author.id}, who may not use this bot: they are not DISCORD_OWNER_ID and were not added with /access. Discord shows them "The application did not respond".`,
+    `Did not answer Discord user ${context.author.id}, who may not use this bot: they are not DISCORD_OWNER_ID and have no level from /access. Discord shows them "The application did not respond".`,
   );
   // No reason given: Seyfert then drops the interaction without answering it.
   stop();

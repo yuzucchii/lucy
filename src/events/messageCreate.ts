@@ -1,7 +1,8 @@
-import { createEvent, MessageType, type ResolveEventParams, type UsingClient } from 'seyfert';
-import { answerQuestion, failureMessage } from '../chat';
+import { createEvent, MessageFlags, MessageType, type ResolveEventParams, type UsingClient } from 'seyfert';
+import { agentFor, answerQuestion, failureMessage } from '../chat';
 import { rememberChannel } from '../discord/channels';
 import { explain } from '../discord/explain';
+import { type Posted, progressDisplay } from '../discord/progress';
 import { addressesBot, displayName, questionText, toStoredMessage } from '../discord/record';
 import { NO_MENTIONS, type Reply } from '../discord/reply';
 import type { Person } from '../profiles/notes';
@@ -21,6 +22,21 @@ async function answer(client: UsingClient, message: Message, guildId: string): P
       .catch((error: unknown): void => client.logger.debug('Could not show typing:', error));
   void typing();
   const timer = setInterval(typing, TYPING_REFRESH_MS);
+  const progress = progressDisplay(
+    async (reply: Reply, ping: boolean): Promise<Posted> => {
+      const posted = await message.reply(
+        {
+          ...reply,
+          allowed_mentions: ping ? { ...NO_MENTIONS, replied_user: true } : reply.allowed_mentions,
+          // The status is there to be looked at, not to make a phone buzz.
+          flags: ping ? undefined : MessageFlags.SuppressNotifications,
+        },
+        false,
+      );
+      return { edit: (next: Reply) => posted.edit(next) };
+    },
+    (error: unknown): void => client.logger.warn(`Could not show progress on message ${message.id}:`, error),
+  );
   let answered: Reply[];
   try {
     answered = await answerQuestion(client, services, {
@@ -34,12 +50,14 @@ async function answer(client: UsingClient, message: Message, guildId: string): P
         const person = 'user' in user ? user.user : user;
         return person.id === botId ? [] : { id: person.id, name: displayName(person) };
       }),
+      onProgress: progress.show,
     });
   } catch (error) {
     client.logger.error(`Could not answer message ${message.id}:`, error);
     answered = [{ content: failureMessage(error), allowed_mentions: NO_MENTIONS }];
   } finally {
     clearInterval(timer);
+    await progress.close();
   }
 
   const [first, ...rest] = answered;
@@ -86,9 +104,24 @@ async function passOn(client: UsingClient, message: Message, agent: string): Pro
 /** Answers a message of the lucy channel in its turn, if its writer may use the bot by then. */
 async function answerInTurn(client: UsingClient, message: Message, guildId: string): Promise<void> {
   const { lucy, access } = client.services;
-  await lucy.oneAtATime(message.channelId, async (): Promise<void> => {
+  // A Malachite agent may take hours. What it answers waits apart, so that nobody else waits for it.
+  const turn = agentFor(client.services, message.author.id) ? `${message.channelId} agent` : message.channelId;
+  await lucy.oneAtATime(turn, async (): Promise<void> => {
     if (access.has(message.author.id, 'member')) await answer(client, message, guildId);
   });
+}
+
+/** Marks a message with an hourglass while it waits for a Malachite agent to be done with an earlier one. */
+async function markedWhileQueued(client: UsingClient, message: Message, answering: () => Promise<void>): Promise<void> {
+  const { services, logger, reactions } = client;
+  if (!agentFor(services, message.author.id)?.busy) return answering();
+  const failed = (error: unknown): void => logger.debug('Could not mark a waiting message:', error);
+  await message.react('⏳').catch(failed);
+  try {
+    await answering();
+  } finally {
+    await reactions.delete(message.id, message.channelId, '⏳').catch(failed);
+  }
 }
 
 /**
@@ -116,12 +149,14 @@ export default createEvent({
 
     const agent = await services.agentChannels.agentOf(channelId);
     // From anyone else it is context and nothing more.
-    if (agent !== undefined && services.access.has(message.author.id, 'admin')) {
+    if (agent !== undefined && services.gate.mayGiveWork(message.author.id)) {
       await passOn(client, message, agent);
     } else if (await services.lucy.isLucy(channelId)) {
-      if (isWritten(message)) await answerInTurn(client, message, guildId);
+      if (isWritten(message)) {
+        await markedWhileQueued(client, message, () => answerInTurn(client, message, guildId));
+      }
     } else if (addressesBot(message, botId) && services.access.has(message.author.id, 'member')) {
-      await answer(client, message, guildId);
+      await markedWhileQueued(client, message, () => answer(client, message, guildId));
     }
     // After the answer, so that nobody waits for the notes.
     if (stored) await services.learner?.seen(stored);

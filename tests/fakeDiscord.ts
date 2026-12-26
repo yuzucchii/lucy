@@ -25,9 +25,10 @@ import PushCommand from '../src/commands/push';
 import SoulCommand from '../src/commands/soul';
 import SpawnCommand from '../src/commands/spawn';
 import SpawnedCommand from '../src/commands/spawned';
+import ApprovalAnswer from '../src/components/approvalAnswer';
 import MalachiteConfirm from '../src/components/malachiteConfirm';
 import SoulEdit from '../src/components/soulEdit';
-import { DEFAULT_SOUL_PATH, DEFAULT_TOOL_REASONING_EFFORT, SOUL_EXAMPLE_FILE } from '../src/config';
+import { DEFAULT_SOUL_PATH, DEFAULT_TOOL_REASONING_EFFORT, SKILLS_FOLDER, SOUL_EXAMPLE_FILE } from '../src/config';
 import botReady from '../src/events/botReady';
 import channelDelete from '../src/events/channelDelete';
 import guildCreate from '../src/events/guildCreate';
@@ -41,9 +42,10 @@ import type { ChatMessage, Complete, CompletionOptions, ModelReply, ModelToolCal
 import type { MlcCli } from '../src/malachite/cli';
 import type { Malachite } from '../src/malachite/client';
 import type { GitPush } from '../src/malachite/push';
+import type { Shell } from '../src/malachite/shell';
 import type { GrantableLevel } from '../src/models/allowedUser';
 import { EXTRACTION_INSTRUCTIONS } from '../src/profiles/learner';
-import { createServices, type Services } from '../src/services';
+import { createServices, type ServiceOptions, type Services } from '../src/services';
 import { id } from './helpers';
 
 /** The bot's user id. */
@@ -78,6 +80,7 @@ const sentMessageSchema = z.object({
   content: z.string(),
   allowed_mentions: z.unknown(),
   components: z.array(z.unknown()).optional(),
+  flags: z.number().optional(),
 });
 
 const VIEW_AND_HISTORY = String((1n << 10n) | (1n << 16n));
@@ -242,6 +245,9 @@ export async function setup(
     malachite?: Malachite;
     cli?: MlcCli;
     push?: GitPush;
+    shell?: Shell;
+    /** Another model than the fake, such as the gateway's own client on a fake network. */
+    complete?: Complete;
     now?: () => number;
     ownerId?: string | undefined;
     validateOptions?: boolean;
@@ -251,9 +257,11 @@ export async function setup(
     profilesOn?: boolean;
     relayMs?: number;
     botPermissions?: bigint;
+    /** A Malachite agent that answers the owner in the model's place. */
+    replyAgent?: ServiceOptions['replyAgent'];
   } = {},
 ): Promise<TestWorld> {
-  const { validateOptions, allowed = MEMBERS, botPermissions, ...serviceOptions } = options;
+  const { validateOptions, allowed = MEMBERS, botPermissions, complete, ...serviceOptions } = options;
   const world = mockWorld();
   const botUser = world.botUser({ id: BOT, username: 'helper' });
   const guild = world.registerGuild();
@@ -298,9 +306,12 @@ export async function setup(
     services: await createServices(client, {
       databasePath: ':memory:',
       soul: soulFiles,
-      complete: model.complete,
+      skillsPath: resolve(__dirname, '..', SKILLS_FOLDER),
+      model: {
+        complete: complete ?? model.complete,
+        toolReasoningEffort: DEFAULT_TOOL_REASONING_EFFORT,
+      },
       ownerId: OWNER.id,
-      toolReasoningEffort: DEFAULT_TOOL_REASONING_EFFORT,
       ...serviceOptions,
       profilesPath,
     }),
@@ -327,7 +338,7 @@ export async function setup(
       AccessCommand,
       ProfileCommand,
     ],
-    components: [MalachiteConfirm, SoulEdit],
+    components: [ApprovalAnswer, MalachiteConfirm, SoulEdit],
     events: [
       botReady,
       rawGuildCreate,

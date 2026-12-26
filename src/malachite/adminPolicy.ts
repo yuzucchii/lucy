@@ -33,6 +33,7 @@ const WORK_TOOLS: Readonly<Record<string, z.ZodType>> = {
 };
 
 const REFUSED = 'Only the owner of this bot may run that. An admin can read the status, and start or message agents.';
+const REFUSED_WITHOUT_WORK = 'Only the owner of this bot may run that. An admin can read the status.';
 
 /**
  * Says whether a command of `mlc` only reports how things stand.
@@ -52,24 +53,29 @@ export function isStatusCommand(args: readonly string[]): boolean {
  * Says whether an admin is given an MCP tool at all.
  *
  * @param tool The tool's name.
+ * @param givesWork Whether admins of this bot may start and message agents.
  * @returns Whether they are.
  */
-export function adminMayUse(tool: string): boolean {
-  return STATUS_TOOLS.has(tool) || Object.hasOwn(WORK_TOOLS, tool);
+export function adminMayUse(tool: string, givesWork = true): boolean {
+  return STATUS_TOOLS.has(tool) || (givesWork && Object.hasOwn(WORK_TOOLS, tool));
 }
 
 /**
  * Says what happens to a call made for an admin.
  *
  * @param call The tool and its arguments.
+ * @param givesWork Whether admins of this bot may start and message agents.
  * @returns Whether it runs, needs the admin's confirmation or is refused.
  */
-export function adminVerdict({ tool, args }: ProposedCall): Verdict {
+export function adminVerdict({ tool, args }: ProposedCall, givesWork = true): Verdict {
+  const refused: Verdict = { kind: 'refused', reason: givesWork ? REFUSED : REFUSED_WITHOUT_WORK };
   if (tool === CLI_TOOL) {
     const words = readCliArguments(args);
-    return words && isStatusCommand(words) ? { kind: 'read' } : { kind: 'refused', reason: REFUSED };
+    return words && isStatusCommand(words) ? { kind: 'read' } : refused;
   }
   if (STATUS_TOOLS.has(tool)) return { kind: 'read' };
-  if (Object.hasOwn(WORK_TOOLS, tool) && WORK_TOOLS[tool]?.safeParse(args).success) return { kind: 'confirm' };
-  return { kind: 'refused', reason: REFUSED };
+  if (givesWork && Object.hasOwn(WORK_TOOLS, tool) && WORK_TOOLS[tool]?.safeParse(args).success) {
+    return { kind: 'confirm' };
+  }
+  return refused;
 }

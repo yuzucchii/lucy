@@ -12,6 +12,8 @@ data/
 .env.*
 # Placeholders only.
 !.env.example
+# The host's settings for the bot's shell.
+/bash_profile
 # The owner's personality for the bot, and the drafts it is saved through.
 SOUL.md
 SOUL.md.*

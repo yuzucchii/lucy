@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  DEFAULT_BASH_PROFILE_PATH,
   DEFAULT_DATABASE_PATH,
   DEFAULT_MODEL_ID,
   DEFAULT_REASONING_EFFORT,
@@ -12,8 +13,8 @@ import { REASONING_EFFORTS, type ReasoningEffort } from './llm/gateway';
 export interface Env {
   /** The token the bot logs in to Discord with. */
   discordToken: string;
-  /** The key for the AI gateway. */
-  gatewayApiKey: string;
+  /** Who writes the replies. */
+  replies: ReplySettings;
   /** The Discord user who may use Malachite and change the personality. Absent: nobody may. */
   ownerId?: string;
   /** The model that answers. */
@@ -22,6 +23,8 @@ export interface Env {
   databasePath: string;
   /** The bot's personality file. */
   soulPath: string;
+  /** The host's settings for the bot's shell. */
+  bashProfilePath: string;
   /** Whether details about people are noted and used. */
   profilesOn: boolean;
   /** The `mlc` program for the command line. Absent: the bot has none, which is so with a remote MCP server. */
@@ -30,7 +33,16 @@ export interface Env {
   malachite?: MalachiteSettings;
 }
 
-/** Which model answers and how long it may think. */
+/**
+ * Who writes the replies. `gateway`: a model at the AI gateway, asked with its key, for everyone who is allowed.
+ * `agent`: the Malachite agent of `MALACHITE_AGENT_ID` on this machine, reached with `mlc`, for the owner, and that
+ * model for everyone else who is allowed.
+ */
+export type ReplySettings =
+  | { mode: 'gateway'; apiKey: string }
+  | { mode: 'agent'; apiKey: string; agentId: string; command: string };
+
+/** Which model the gateway is asked for and how long it may think. */
 export interface ModelSettings {
   /** The model, as the gateway names it. */
   id: string;
@@ -67,6 +79,11 @@ const NO_GATEWAY_KEY =
   'AI_GATEWAY_API_KEY (or VERCEL_AI_GATEWAY_API_KEY) is not set. Put it in the .env file in the project root.';
 const BAD_OWNER_ID =
   'DISCORD_OWNER_ID is not a Discord user id (17 to 20 digits). In Discord, turn on Developer Mode, right-click your name and choose "Copy User ID".';
+const BAD_REPLY_MODE = 'REPLY_MODE must be gateway or agent.';
+const NO_REPLY_AGENT =
+  'REPLY_MODE=agent needs MALACHITE_AGENT_ID, the Malachite agent on this machine that writes the replies. MALACHITE_MCP_URL cannot take its place.';
+const NO_OWNER_FOR_AGENT = 'REPLY_MODE=agent needs DISCORD_OWNER_ID: the agent answers the owner alone.';
+const gatewayKey = z.string({ error: NO_GATEWAY_KEY }).trim().min(1, NO_GATEWAY_KEY);
 const BAD_PROFILES = 'PROFILES must be on or off.';
 const BOTH_CONNECTIONS ='Set either MALACHITE_MCP_URL or MALACHITE_AGENT_ID, not both.';
 const BAD_MCP_URL = 'MALACHITE_MCP_URL is not an http or https URL.';
@@ -78,22 +95,41 @@ const BAD_MCP_TOKEN = 'MALACHITE_MCP_TOKEN holds spaces or characters that canno
 const effort = (name: string) =>
   z.enum(REASONING_EFFORTS, `${name} must be one of: ${REASONING_EFFORTS.join(', ')}.`);
 
-const envSchema = z.object({
-  discordToken: z.string({ error: NO_DISCORD_KEY }).trim().min(1, NO_DISCORD_KEY),
-  gatewayApiKey: z.string({ error: NO_GATEWAY_KEY }).trim().min(1, NO_GATEWAY_KEY),
-  ownerId: z
-    .string()
-    .regex(/^\d{17,20}$/, BAD_OWNER_ID)
-    .optional(),
-  model: z.object({
-    id: z.string().min(1),
-    reasoningEffort: effort('MODEL_REASONING_EFFORT'),
-    toolReasoningEffort: effort('MODEL_TOOL_REASONING_EFFORT'),
-  }),
-  databasePath: z.string().min(1),
-  soulPath: z.string().min(1),
-  profilesOn: z.enum(['on', 'off'], BAD_PROFILES).transform((setting: 'on' | 'off'): boolean => setting === 'on'),
-});
+const envSchema = z
+  .object({
+    discordToken: z.string({ error: NO_DISCORD_KEY }).trim().min(1, NO_DISCORD_KEY),
+    replies: z.discriminatedUnion(
+      'mode',
+      [
+        z.object({ mode: z.literal('gateway'), apiKey: gatewayKey }),
+        z.object({
+          mode: z.literal('agent'),
+          apiKey: gatewayKey,
+          agentId: z.string({ error: NO_REPLY_AGENT }).min(1, NO_REPLY_AGENT),
+          command: z.string().min(1),
+        }),
+      ],
+      BAD_REPLY_MODE,
+    ),
+    ownerId: z
+      .string()
+      .regex(/^\d{17,20}$/, BAD_OWNER_ID)
+      .optional(),
+    model: z.object({
+      id: z.string().min(1),
+      reasoningEffort: effort('MODEL_REASONING_EFFORT'),
+      toolReasoningEffort: effort('MODEL_TOOL_REASONING_EFFORT'),
+    }),
+    databasePath: z.string().min(1),
+    soulPath: z.string().min(1),
+    bashProfilePath: z.string().min(1),
+    profilesOn: z.enum(['on', 'off'], BAD_PROFILES).transform((setting: 'on' | 'off'): boolean => setting === 'on'),
+  })
+  .superRefine((settings: { replies: ReplySettings; ownerId?: string | undefined }, context: z.RefinementCtx): void => {
+    if (settings.replies.mode === 'agent' && settings.ownerId === undefined) {
+      context.addIssue({ code: 'custom', message: NO_OWNER_FOR_AGENT });
+    }
+  });
 
 /** The host names that stay on the bot's own machine, as `URL` writes them. */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -156,9 +192,14 @@ export function malachiteSettings(env: NodeJS.ProcessEnv): MalachiteSettings | u
  * @returns The settings.
  */
 export function readEnv(env: NodeJS.ProcessEnv): Env {
+  const mode = value(env, 'REPLY_MODE')?.toLowerCase() ?? 'gateway';
+  const apiKey = value(env, 'AI_GATEWAY_API_KEY') ?? env.VERCEL_AI_GATEWAY_API_KEY;
   const settings = parsed(envSchema, {
     discordToken: env.DISCORD_API_KEY,
-    gatewayApiKey: value(env, 'AI_GATEWAY_API_KEY') ?? env.VERCEL_AI_GATEWAY_API_KEY,
+    replies:
+      mode === 'agent'
+        ? { mode, apiKey, agentId: value(env, 'MALACHITE_AGENT_ID'), command: value(env, 'MALACHITE_MLC_PATH') ?? 'mlc' }
+        : { mode, apiKey },
     ownerId: value(env, 'DISCORD_OWNER_ID'),
     model: {
       id: value(env, 'MODEL_ID') ?? DEFAULT_MODEL_ID,
@@ -167,6 +208,7 @@ export function readEnv(env: NodeJS.ProcessEnv): Env {
     },
     databasePath: value(env, 'DATABASE_PATH') ?? DEFAULT_DATABASE_PATH,
     soulPath: value(env, 'SOUL_PATH') ?? DEFAULT_SOUL_PATH,
+    bashProfilePath: value(env, 'BASH_PROFILE_PATH') ?? DEFAULT_BASH_PROFILE_PATH,
     profilesOn: value(env, 'PROFILES')?.toLowerCase() ?? 'on',
   });
   const malachite = malachiteSettings(env);

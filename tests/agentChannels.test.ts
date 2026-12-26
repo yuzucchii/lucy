@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PermissionFlagsBits } from 'seyfert';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod';
-import { DEFAULT_TOOL_REASONING_EFFORT } from '../src/config';
+import { SKILLS_FOLDER } from '../src/config';
 import { createServices } from '../src/services';
 import { AgentChannelStore } from '../src/storage/agentChannelStore';
 import { SpawnLog } from '../src/storage/spawnLog';
@@ -328,9 +328,9 @@ describe('/spawned', () => {
       databasePath,
       profilesPath: world.profilesPath,
       soul: world.soulFiles,
-      complete: world.model.complete,
+      skillsPath: SKILLS_FOLDER,
+      model: world.services.model,
       ownerId: OWNER.id,
-      toolReasoningEffort: DEFAULT_TOOL_REASONING_EFFORT,
       malachite: malachite.client,
     });
     Object.assign(world.client, { services });

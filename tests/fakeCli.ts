@@ -15,7 +15,7 @@ export interface FakeCli {
   cli: MlcCli;
   /** The arguments of every run, in order. */
   runs: () => string[][];
-  /** The arguments of every run but those that only ask for the list of commands. */
+  /** The arguments of every run but those that only ask what commands there are. */
   commands: () => string[][];
   /** The names of the variables each run got. */
   environments: () => string[][];
@@ -44,7 +44,7 @@ export function fakeCli(options: { env?: NodeJS.ProcessEnv; timeoutMs?: number }
       timeoutMs: options.timeoutMs,
     }),
     runs,
-    commands: (): string[][] => runs().filter((args: string[]): boolean => args.join(' ') !== '--help'),
+    commands: (): string[][] => runs().filter((args: string[]): boolean => args[0] !== 'help' && args.at(-1) !== '--help'),
     environments: (): string[][] => entries().map((entry: z.infer<typeof runSchema>): string[] => entry.env),
   };
 }

@@ -1,6 +1,7 @@
 import type { UsingClient } from 'seyfert';
 import type { AccessList } from './access';
 import { LIMITS, SOUL_MAX_CHARS } from './config';
+import { agentMessage } from './context/agentMessage';
 import { type Abilities, buildContext, type Context } from './context/buildContext';
 import { type Asker, openChannelIds, readableChannelIds, rememberChannel } from './discord/channels';
 import { callCard } from './discord/confirmCard';
@@ -8,15 +9,19 @@ import type { HistorySync } from './discord/history';
 import { renderAnswer } from './discord/render';
 import { NO_MENTIONS, type Reply } from './discord/reply';
 import { splitMessage } from './discord/split';
+import { unfinishedNote } from './discord/unfinishedNote';
 import type { Complete, ReasoningEffort } from './llm/gateway';
+import type { LucyRoom } from './lucy';
 import type { DiscoveredTool, ToolResult } from './malachite/client';
 import type { Verdict } from './malachite/cliPolicy';
 import type { MalachiteGate } from './malachite/gate';
+import type { AskOptions, ReplyAgent } from './malachite/replyAgent';
 import { type HeldCall, type LoopTurn, type ProposedCall, runToolLoop } from './malachite/toolLoop';
 import { type Person, profileNotes } from './profiles/notes';
 import type { ProfileStore } from './profiles/profileStore';
 import { Refusal } from './refusal';
 import type { MessageSearch, SearchHit } from './search/messageSearch';
+import { selectSkills, type Skill } from './skills';
 import type { Soul } from './soul';
 import type { ChannelInfo, MessageStore, StoredMessage } from './storage/messageStore';
 
@@ -38,6 +43,18 @@ export interface Invocation {
   mentioned?: readonly Person[];
   /** Whether only the asker will see the answer. Unless it says so, everyone in the channel does. */
   private?: boolean;
+  /** Told what a Malachite agent does and needs while it writes the reply. */
+  onProgress?: AskOptions['onProgress'];
+  /** The answer is of use only for this many minutes, for a Malachite agent that may take longer. */
+  withinMinutes?: number;
+}
+
+/** A model the bot asks itself, with the server's history and, for those who may, Malachite's tools. */
+export interface GatewayModel {
+  /** Asks the model. */
+  complete: Complete;
+  /** How long the model may think after a tool call. */
+  toolReasoningEffort: ReasoningEffort;
 }
 
 /** What answering a question needs. */
@@ -48,12 +65,16 @@ export interface ChatDependencies {
   search: MessageSearch;
   /** Reads a channel's older messages from Discord. */
   history: HistorySync;
-  /** Asks the model. */
-  complete: Complete;
-  /** How long the model may think after a tool call. */
-  toolReasoningEffort: ReasoningEffort;
+  /** The model at the gateway. */
+  model: GatewayModel;
+  /** The Malachite agent that answers the owner in the model's place; absent when the model answers everyone. */
+  replyAgent?: ReplyAgent;
+  /** The channel where the bot answers without a mention. */
+  lucy: Pick<LucyRoom, 'isLucy'>;
   /** The bot's personality. */
   soul: Soul;
+  /** The guides to the tools the model is given. */
+  skills: readonly Skill[];
   /** The way to Malachite. */
   gate: MalachiteGate;
   /** Who may use the bot, and how far. */
@@ -72,6 +93,7 @@ async function toolsFor(
 ): Promise<{ abilities: Abilities; tools: DiscoveredTool[]; notes: string[] }> {
   if (!access.has(userId, 'admin')) return { abilities: 'chat-only', tools: [], notes: [] };
   if (!gate.isSetUp()) return { abilities: 'not-set-up', tools: [], notes: [] };
+  const granted = access.has(userId, 'owner') ? 'tools' : gate.mayGiveWork(userId) ? 'admin-tools' : 'admin-status';
   const tools: DiscoveredTool[] = [];
   const notes: string[] = [];
   // The command line and MCP are reached separately: when one fails, the other is still given.
@@ -84,8 +106,7 @@ async function toolsFor(
       tools.push(...(await gate.tools(userId)));
     },
     async (): Promise<void> => {
-      const push = gate.pushTool(userId);
-      if (push) tools.push(push);
+      for (const own of [gate.pushTool(userId), gate.shellTool(userId)]) if (own) tools.push(own);
     },
   ];
   for (const offer of offers) {
@@ -97,7 +118,7 @@ async function toolsFor(
     }
   }
   if (!tools.length) return { abilities: 'unreachable', tools, notes };
-  return { abilities: access.has(userId, 'owner') ? 'tools' : 'admin-tools', tools, notes };
+  return { abilities: granted, tools, notes };
 }
 
 /** Whom an answer may be about: the asker, those the question names, and those whose messages the model reads. */
@@ -112,25 +133,115 @@ function peopleOf({ asker, question, mentioned = [] }: Invocation, messages: rea
 }
 
 /** The messages that show what the model said, with the card of a call that waits last. */
-function replies({ text, pending }: LoopTurn, refs: Context['refs']): Reply[] {
-  const answer = renderAnswer(text, refs) || (pending ? '' : 'I have nothing to say to that.');
+function replies(client: UsingClient, { text, pending, unfinished }: LoopTurn, refs: Context['refs']): Reply[] {
+  if (unfinished) client.logger.error('The model failed after tools had run:', unfinished.error);
+  // The note is the app's own words: it is not read for quotes as the model's text is.
+  const answer = unfinished
+    ? unfinishedNote(unfinished)
+    : renderAnswer(text, refs) || (pending ? '' : 'I have nothing to say to that.');
   const said = splitMessage(answer).map((content: string): Reply => ({ content, allowed_mentions: NO_MENTIONS }));
   return pending ? [...said, callCard(pending, pending.call)] : said;
 }
 
+/** The personality as it goes to whoever writes the reply. */
+async function personalityOf(client: UsingClient, soul: Soul): Promise<string> {
+  const { text, cut } = await soul.personality();
+  if (cut) client.logger.warn(`The personality file is over ${SOUL_MAX_CHARS} characters; only its start is used.`);
+  return text;
+}
+
+/** A message as background for the agent: cut when it is long. */
+function background({ content }: StoredMessage): string {
+  const max = LIMITS.agentContextChars;
+  return content.length > max ? `${content.slice(0, max).toWellFormed()}…` : content;
+}
+
 /**
- * Answers one question from the stored chat history and, for the owner, with Malachite's tools.
+ * Hands the owner's question to the Malachite agent and gives back what it answered. Of the chat history it is given
+ * only the owner's own words: the agent acts on what it reads, and nobody else may steer it.
+ */
+async function askAgent(
+  client: UsingClient,
+  { store, soul, lucy }: ChatDependencies,
+  agent: ReplyAgent,
+  invocation: Invocation,
+): Promise<Reply[]> {
+  const { guildId, channelId, asker, question, messageId, replyToId, onProgress, withinMinutes } = invocation;
+  const own = (message: StoredMessage | undefined): message is StoredMessage =>
+    message !== undefined && message.guildId === guildId && message.authorId === asker.id && message.content !== '';
+  try {
+    if (!question) throw new Refusal('Only text is passed on to the agent, and that message has none.');
+    const replied = replyToId ? await store.get(replyToId) : undefined;
+    const replyTo = own(replied) ? replied : undefined;
+    // In the lucy channel the agent has been sent all the owner wrote, and elsewhere what addressed the bot.
+    const unsent = (await lucy.isLucy(channelId))
+      ? []
+      : (await store.recent(channelId, LIMITS.recentMessages))
+          .filter(own)
+          .filter((m: StoredMessage): boolean => !m.botExchange && m.id !== messageId && m.id !== replyTo?.id)
+          .slice(-LIMITS.agentContextMessages);
+    const answer = await agent.ask(
+      asker.id,
+      agentMessage({
+        personality: await personalityOf(client, soul),
+        earlier: unsent.map(background),
+        replyTo: replyTo && background(replyTo),
+        question,
+      }),
+      { onProgress, withinMinutes },
+    );
+    return splitMessage(answer).map((content: string): Reply => ({ content, allowed_mentions: NO_MENTIONS }));
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    client.logger.error('No reply came from the agent:', error);
+    return [{ content: error.message, allowed_mentions: NO_MENTIONS }];
+  }
+}
+
+/**
+ * Says whether a Malachite agent answers a user rather than the model at the gateway. It does so for the owner and for
+ * nobody else, whatever their level.
+ *
+ * @param dependencies The agent, if there is one, and who the owner is.
+ * @param userId Who asks.
+ * @returns The agent that answers them, or undefined.
+ */
+export function agentFor(
+  { replyAgent, access }: Pick<ChatDependencies, 'replyAgent' | 'access'>,
+  userId: string,
+): ReplyAgent | undefined {
+  return access.has(userId, 'owner') ? replyAgent : undefined;
+}
+
+/**
+ * Answers one question. The owner is answered by the Malachite agent when there is one. Everybody else who is allowed,
+ * and without an agent the owner too, is answered with the model at the gateway, from the stored chat history and, for
+ * those who may, with Malachite's tools.
  *
  * @param client The connected bot.
- * @param dependencies The history, the search, the model, the personality and the gate to Malachite.
+ * @param dependencies Who writes the reply and what they are given.
  * @param invocation The question.
  * @returns The Discord messages to send.
  */
 export async function answerQuestion(
   client: UsingClient,
-  { store, search, history, complete, toolReasoningEffort, soul, gate, access, profiles, profilesOn }: ChatDependencies,
+  dependencies: ChatDependencies,
   invocation: Invocation,
 ): Promise<Reply[]> {
+  const agent = agentFor(dependencies, invocation.asker.id);
+  return agent
+    ? askAgent(client, dependencies, agent, invocation)
+    : askModel(client, dependencies, invocation);
+}
+
+/** Answers with the model the bot asks itself. */
+async function askModel(
+  client: UsingClient,
+  dependencies: ChatDependencies,
+  invocation: Invocation,
+): Promise<Reply[]> {
+  const { store, search, history, soul, skills, gate, access, profiles, profilesOn } = dependencies;
+  const { complete, toolReasoningEffort } = dependencies.model;
   const { guildId, channelId, asker } = invocation;
   const notes: string[] = [];
 
@@ -171,10 +282,7 @@ export async function answerQuestion(
     channelNames.set(id, channel && 'name' in channel && channel.name ? channel.name : id);
   }
 
-  const personality = await soul.personality();
-  if (personality.cut) {
-    client.logger.warn(`The personality file is over ${SOUL_MAX_CHARS} characters; only its start is used.`);
-  }
+  const personality = await personalityOf(client, soul);
 
   const { abilities, tools, notes: unavailable } = await toolsFor(gate, access, asker.id);
   notes.push(...unavailable);
@@ -196,9 +304,21 @@ export async function answerQuestion(
       )
     : '';
 
+  // Only text for the model, about the tools it is given: what may run is the gate's to say.
+  const guides = selectSkills(
+    skills,
+    {
+      level: access.has(asker.id, 'owner') ? 'owner' : 'admin',
+      tools: tools.map((tool: DiscoveredTool): string => tool.name),
+      text: [invocation.question, replyTo?.content].filter(Boolean).join('\n'),
+    },
+    LIMITS.skillTokens,
+  );
+
   const context = buildContext({
     abilities,
-    personality: personality.text,
+    guides: guides.map((skill: Skill): string => skill.text).join('\n\n'),
+    personality,
     askerName: asker.name,
     question: invocation.question,
     channelId,
@@ -214,7 +334,7 @@ export async function answerQuestion(
   });
   if (!tools.length) {
     const { content } = await complete(context.messages);
-    return replies({ text: content }, context.refs);
+    return replies(client, { text: content }, context.refs);
   }
 
   const turn = await runToolLoop(context.messages, {
@@ -231,10 +351,10 @@ export async function answerQuestion(
     read: (call: ProposedCall): Promise<ToolResult> => gate.read(asker.id, call),
     propose: (call: ProposedCall, resume: (result: ToolResult) => Promise<LoopTurn>): Promise<HeldCall> =>
       gate.proposeCall(asker.id, call, async (result: ToolResult): Promise<Reply[]> =>
-        replies(await resume(result), context.refs),
+        replies(client, await resume(result), context.refs),
       ),
   });
-  return replies(turn, context.refs);
+  return replies(client, turn, context.refs);
 }
 
 /**

@@ -59,7 +59,7 @@ export interface InitReport {
 export class LucyRoom {
   /** Making and securing take their turn, so that nothing is made twice. */
   private readonly inTurn: SerialQueue = serialQueue();
-  /** The answers of one channel come one at a time. */
+  /** The queues that answers come from one at a time. */
   private readonly answering = new Map<string, SerialQueue>();
 
   /**
@@ -81,15 +81,15 @@ export class LucyRoom {
   }
 
   /**
-   * Runs what answers a message of the channel once what was asked there before it is answered.
+   * Runs what answers a message of the channel once what waits in the same turn before it is answered.
    *
-   * @param channelId The channel.
+   * @param turn Names what waits for each other: the channel, or a part of it that is answered apart.
    * @param answer What answers.
    * @returns Once it has run.
    */
-  async oneAtATime(channelId: string, answer: () => Promise<void>): Promise<void> {
-    let queue = this.answering.get(channelId);
-    if (!queue) this.answering.set(channelId, (queue = serialQueue()));
+  async oneAtATime(turn: string, answer: () => Promise<void>): Promise<void> {
+    let queue = this.answering.get(turn);
+    if (!queue) this.answering.set(turn, (queue = serialQueue()));
     await queue(answer);
   }
 

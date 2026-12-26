@@ -2,6 +2,7 @@ import { ActionRow, AttachmentBuilder, Button, ButtonStyle } from 'seyfert';
 import { CLI_TOOL, readCliArguments } from '../malachite/cliTool';
 import { formatCommand, quoted, visible } from '../malachite/commandLine';
 import { type PreparedPush, PUSH_REMOTE, pushCommand } from '../malachite/push';
+import { readShellArguments, SHELL_TOOL } from '../malachite/shell';
 import type { HeldCall, ProposedCall } from '../malachite/toolLoop';
 import { DISCORD_MESSAGE_LIMIT } from './split';
 import { NO_MENTIONS, type Reply } from './reply';
@@ -16,6 +17,7 @@ const ONCE = 'The button works once, for whoever asked, for 5 minutes.';
 const ASK_SPAWN = `Start a Malachite agent with exactly this task? ${ONCE}`;
 const ASK_CALL = `Run this Malachite tool with exactly these arguments? ${ONCE}`;
 const ASK_COMMAND = `Run exactly this command? ${ONCE}`;
+const ASK_SHELL = `Run exactly this in the shell of the computer the bot runs on? ${ONCE}`;
 /** How much of a commit id names it. */
 const SHORT_ID = 12;
 
@@ -29,8 +31,21 @@ function buttons(id: string, confirm: string): ActionRow<Button>[] {
   ];
 }
 
-/** `heading` with `text` in a code block, or as a file when a code block cannot show it unchanged. */
-function shown(heading: string, language: string, text: string, fileName: string): Pick<Card, 'content' | 'files'> {
+/**
+ * `heading` with `text` in a code block, or as a file when a code block cannot show it unchanged.
+ *
+ * @param heading What stands above the text.
+ * @param language The code block's language.
+ * @param text What is shown.
+ * @param fileName The file's name, when it is one.
+ * @returns The message's text and files.
+ */
+export function shown(
+  heading: string,
+  language: string,
+  text: string,
+  fileName: string,
+): Pick<Card, 'content' | 'files'> {
   const inline = `${heading}\n\`\`\`${language}\n${text}\n\`\`\``;
   if (inline.length <= DISCORD_MESSAGE_LIMIT && !text.includes('```')) return { content: inline, files: [] };
   return {
@@ -88,6 +103,8 @@ function askedPush(push: PreparedPush): Pick<Card, 'content' | 'files'> {
 function asked(call: ProposedCall): Pick<Card, 'content' | 'files'> {
   const command = call.tool === CLI_TOOL ? readCliArguments(call.args) : undefined;
   if (command) return shown(ASK_COMMAND, '', formatCommand(command), 'command.txt');
+  const line = call.tool === SHELL_TOOL ? readShellArguments(call.args) : undefined;
+  if (line !== undefined) return shown(ASK_SHELL, 'sh', visible(line), 'command.sh');
   // Still the same JSON: what cannot be seen is written as an escape.
   const json = visible(JSON.stringify(call.args, null, 2));
   return shown(`${ASK_CALL}\nTool: \`${call.tool}\``, 'json', json, 'arguments.json');

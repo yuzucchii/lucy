@@ -6,11 +6,12 @@ import type { SpawnLog } from '../storage/spawnLog';
 import { adminMayUse, adminVerdict } from './adminPolicy';
 import type { MlcCli } from './cli';
 import type { DiscoveredTool, Malachite, ToolResult } from './client';
-import { classifyCommand, type Verdict } from './cliPolicy';
+import { classifyCommand, commandNamed, unlistedCommand, type Verdict } from './cliPolicy';
 import { CLI_TOOL, cliTool, readCliArguments } from './cliTool';
-import { formatCommand, splitCommandLine } from './commandLine';
+import { formatCommand, splitCommandLine, visible } from './commandLine';
 import { type GitPush, type PreparedPush, PUSH_DEFINITION, PUSH_TOOL, readPushArguments } from './push';
 import { type ChildAgent, parseSpawnedName, type RoomMessage } from './replies';
+import { readShellArguments, type Shell, SHELL_DEFINITION, SHELL_TOOL } from './shell';
 import type { HeldCall, ProposedCall } from './toolLoop';
 import { isReadOnly } from './toolPolicy';
 
@@ -22,10 +23,17 @@ export interface MalachiteGateOptions {
   cli?: MlcCli;
   /** What pushes a project to its remote; absent without a command line. */
   push?: GitPush;
+  /** The bot's shell; absent in a bot that is not given one. */
+  shell?: Shell;
   /** Where the names of started agents are kept. */
   log: SpawnLog;
   /** Who may use the gate, and how far. */
   access: AccessList;
+  /**
+   * The level it takes to start an agent or send one a message. The owner's alone while a Malachite agent answers the
+   * owner, so that nothing anybody else asks for reaches it or runs on its account. Admins and up when absent.
+   */
+  workLevel?: 'admin' | 'owner';
   /** How long a proposal waits for its confirmation. */
   confirmMs: number;
   /** The clock, in milliseconds; the system's when absent. */
@@ -75,6 +83,8 @@ const MOST_AGENTS = 500;
 const BAD_ARGUMENTS = `\`${CLI_TOOL}\` takes {"args": [...]}: the arguments as a list of texts.`;
 const BAD_PUSH = `\`${PUSH_TOOL}\` takes {"project": "...", "branch": "..."}: a project name and, if wanted, a branch name.`;
 const NO_PUSH = 'This bot has no `mlc` command line, so it cannot push.';
+const BAD_SHELL = `\`${SHELL_TOOL}\` takes {"command": "..."}: one command line.`;
+const NO_SHELL = 'This bot has no shell.';
 
 /**
  * The only way from Discord to Malachite. Every method that does something takes the Discord user id of whoever typed
@@ -109,6 +119,16 @@ export class MalachiteGate {
   }
 
   /**
+   * Says whether a Discord user may start agents and send them messages.
+   *
+   * @param userId The user.
+   * @returns Whether they may.
+   */
+  mayGiveWork(userId: string): boolean {
+    return this.options.access.has(userId, this.workLevel);
+  }
+
+  /**
    * Says whether there is a Malachite to reach, by either way.
    *
    * @returns Whether it is set up.
@@ -126,7 +146,9 @@ export class MalachiteGate {
   async tools(userId: string): Promise<DiscoveredTool[]> {
     this.options.access.require(userId, 'admin');
     const tools = (await this.options.malachite?.tools()) ?? [];
-    return this.isOwner(userId) ? tools : tools.filter((tool: DiscoveredTool): boolean => adminMayUse(tool.name));
+    if (this.isOwner(userId)) return tools;
+    const givesWork = this.mayGiveWork(userId);
+    return tools.filter((tool: DiscoveredTool): boolean => adminMayUse(tool.name, givesWork));
   }
 
   /**
@@ -155,6 +177,17 @@ export class MalachiteGate {
   }
 
   /**
+   * Describes the shell as a tool for the model. It is the owner's alone.
+   *
+   * @param userId Who asks.
+   * @returns The tool, or nothing when the bot has no shell or the user may not use it.
+   */
+  shellTool(userId: string): DiscoveredTool | undefined {
+    this.options.access.require(userId, 'admin');
+    return this.isOwner(userId) && this.options.shell ? SHELL_DEFINITION : undefined;
+  }
+
+  /**
    * Says what happens to a call the model asks for on behalf of a user.
    *
    * @param userId Whose question led to it.
@@ -163,11 +196,16 @@ export class MalachiteGate {
    */
   judge(userId: string, call: ProposedCall): Verdict {
     const level = this.options.access.levelOf(userId);
-    if (level === 'admin') return adminVerdict(call);
+    if (level === 'admin') return adminVerdict(call, this.mayGiveWork(userId));
     if (level !== 'owner') return { kind: 'refused', reason: 'You may not use Malachite through this bot.' };
     if (call.tool === PUSH_TOOL) {
       if (!this.options.push) return { kind: 'refused', reason: NO_PUSH };
       return readPushArguments(call.args) ? { kind: 'confirm' } : { kind: 'refused', reason: BAD_PUSH };
+    }
+    if (call.tool === SHELL_TOOL) {
+      // No command line is judged harmless: a shell's line says too little about what it does.
+      if (!this.options.shell) return { kind: 'refused', reason: NO_SHELL };
+      return readShellArguments(call.args) === undefined ? { kind: 'refused', reason: BAD_SHELL } : { kind: 'confirm' };
     }
     if (call.tool !== CLI_TOOL) return isReadOnly(call.tool) ? { kind: 'read' } : { kind: 'confirm' };
     const args = readCliArguments(call.args);
@@ -215,7 +253,7 @@ export class MalachiteGate {
    * @returns The id that confirms it, and the exact text that would be sent.
    */
   propose(userId: string, task: string): { id: string; task: string } {
-    this.options.access.require(userId, 'admin');
+    this.options.access.require(userId, this.workLevel);
     this.mcp();
     const trimmed = task.trim();
     if (!trimmed) throw new Refusal('The task is empty.');
@@ -224,7 +262,8 @@ export class MalachiteGate {
 
   /**
    * Holds a tool call for confirmation. Nothing is run, except that a push is prepared: the project is exported and
-   * its commit made, so that what would be deleted can be shown. Nothing is pushed.
+   * its commit made, so that what would be deleted can be shown. Nothing is pushed. A command `mlc` does not have is
+   * refused with what `mlc` says of it, so that nobody is asked to run a guess.
    *
    * @param userId Who asked for what led to it.
    * @param call The tool and its arguments.
@@ -237,6 +276,7 @@ export class MalachiteGate {
     if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
     // A copy, so that what runs is what was shown.
     const shown = structuredClone(call);
+    if (shown.tool === CLI_TOOL) await this.requireCommand(shown.args);
     const push = shown.tool === PUSH_TOOL ? await this.preparePush(shown.args) : undefined;
     return { id: this.hold(userId, { kind: 'call', call: shown, resume, push }), push };
   }
@@ -269,7 +309,10 @@ export class MalachiteGate {
     // Agents the model started show up in /agents like those of /spawn.
     const name = tool === 'spawn_agent' && !result.isError ? parseSpawnedName(result.text) : undefined;
     if (name) await this.options.log.add(name, this.now());
-    const command = tool === CLI_TOOL ? formatCommand(readCliArguments(args) ?? []) : undefined;
+    // What ran, repeated on the card above what it printed.
+    const words = tool === CLI_TOOL ? readCliArguments(args) : undefined;
+    const line = tool === SHELL_TOOL ? readShellArguments(args) : undefined;
+    const command = words ? formatCommand(words) : line === undefined ? undefined : visible(line);
     return { kind: 'ran', tool, command, result, resume: held.resume };
   }
 
@@ -359,7 +402,7 @@ export class MalachiteGate {
    * @returns Once Malachite has it.
    */
   async tell(userId: string, agent: string, text: string): Promise<void> {
-    this.options.access.require(userId, 'admin');
+    this.options.access.require(userId, this.workLevel);
     if (!(await this.options.log.has(agent))) throw new Refusal('The bot did not start an agent of that name.');
     await this.mcp().ask(agent, text);
   }
@@ -378,12 +421,42 @@ export class MalachiteGate {
     return this.mcp().conversations(started, this.now());
   }
 
+  /** The level it takes to start or message agents. */
+  private get workLevel(): 'admin' | 'owner' {
+    return this.options.workLevel ?? 'admin';
+  }
+
   /** Runs a call where it belongs. Whether it may is the caller's to check. */
   private async run({ tool, args }: ProposedCall): Promise<ToolResult> {
+    if (tool === SHELL_TOOL) {
+      const command = readShellArguments(args);
+      if (command === undefined) throw new Refusal(BAD_SHELL);
+      if (!this.options.shell) throw new Refusal(NO_SHELL);
+      return this.options.shell.run(command);
+    }
     if (tool !== CLI_TOOL) return this.mcp().run(tool, args);
     const words = readCliArguments(args);
     if (!words) throw new Refusal(BAD_ARGUMENTS);
-    return this.cli().run(words);
+    const result = await this.cli().run(words);
+    return result.usageError ? { text: await this.withHelp(words, result), isError: true } : result;
+  }
+
+  /** Refuses a command of the model's that `mlc` does not have. */
+  private async requireCommand(args: ProposedCall['args']): Promise<void> {
+    const words = readCliArguments(args);
+    const question = words && unlistedCommand(words);
+    if (!words || !question) return;
+    const answer = await this.cli().run(question);
+    if (answer.usageError) throw new Refusal(await this.withHelp(words, answer));
+  }
+
+  /** What `mlc` said of a command line it did not take, with the help to take the right one from. */
+  private async withHelp(words: readonly string[], { text }: ToolResult): Promise<string> {
+    const path = commandNamed(words);
+    // The help of `mlc` itself is already in the tool's description.
+    if (!path.length) return text;
+    const help = await this.cli().run([...path, '--help']);
+    return `${text}\n\n\`mlc ${path.join(' ')} --help\` says:\n${help.text}`;
   }
 
   /** Prepares the push these arguments ask for. */

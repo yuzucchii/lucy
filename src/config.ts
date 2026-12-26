@@ -18,6 +18,15 @@ export const CONFIRM_MS = 5 * 60_000;
 /** How long the bot rests between two looks for what agents have said, for their channels. */
 export const RELAY_MS = 10_000;
 
+/**
+ * How long the Malachite agent has for one reply before the bot stops waiting for it: long work, and an approval that
+ * waits for the owner, take hours. It is the longest `mlc` waits.
+ */
+export const AGENT_REPLY_MINUTES = 24 * 60;
+
+/** How long `/ask` waits for the Malachite agent: Discord takes the answer to a command for 15 minutes. */
+export const ASK_REPLY_MINUTES = 14;
+
 /** After this long a `git push` is stopped. */
 export const PUSH_TIMEOUT_MS = 5 * 60_000;
 
@@ -30,10 +39,14 @@ export const PROFILE_FOLDER = 'profiles';
 
 /** The SQLite file of the history, unless DATABASE_PATH names another. */
 export const DEFAULT_DATABASE_PATH = 'data/chatbot.db';
+/** The host's settings for the bot's shell, unless BASH_PROFILE_PATH names another file. */
+export const DEFAULT_BASH_PROFILE_PATH = 'bash_profile';
 /** The bot's personality, unless SOUL_PATH names another file. */
 export const DEFAULT_SOUL_PATH = 'SOUL.md';
 /** The personality used while there is none, relative to the project root. */
 export const SOUL_EXAMPLE_FILE = 'SOUL.example.md';
+/** The folder of the guides to the model's tools, relative to the project root. */
+export const SKILLS_FOLDER = 'skills';
 /** The most the edit form holds. As tokens at most about a third of `LIMITS.promptTokens`. */
 export const SOUL_MAX_CHARS = 4000;
 
@@ -65,4 +78,10 @@ export const LIMITS = {
   profileDetails: 40,
   /** Estimated tokens of the profile notes in one prompt, taken out of `promptTokens`. */
   profileTokens: 800,
+  /** Estimated tokens of the guides to the tools in one prompt, taken out of `promptTokens`. */
+  skillTokens: 1_500,
+  /** The owner's latest messages of a channel that the Malachite agent is given with a question, at most. */
+  agentContextMessages: 10,
+  /** Characters of each of them; a longer one is cut. */
+  agentContextChars: 500,
 } as const;

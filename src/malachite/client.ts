@@ -83,10 +83,16 @@ const resultSchema = z.object({
 });
 
 /**
- * Listed by `mlc mcp` for Claude Code's `--permission-prompt-tool` and "not meant to be called directly": it decides
- * whether another program's tool may run, so it is no tool for the bot.
+ * Listed by `mlc mcp`, and never offered to the model or called.
+ *
+ * `authorize` is for Claude Code's `--permission-prompt-tool` and "not meant to be called directly": it decides
+ * whether another program's tool may run.
+ *
+ * `bash` is the shell of a coding agent, listed when the bot's agent is not on Claude Code. It runs in that agent's
+ * sandbox, which shuts it off from the daemon, so no `mlc` command works there. The bot has a shell of its own under
+ * that name (`shell.ts`).
  */
-const PERMISSION_PROMPT_TOOL = 'authorize';
+const WITHHELD_TOOLS: ReadonlySet<string> = new Set(['authorize', 'bash']);
 
 /** What `/spawn` and `/agents` need. */
 const SPAWN_TOOLS = ['spawn_agent', 'list_children', 'read_channel'] as const;
@@ -295,7 +301,7 @@ export class Malachite {
       const listed = listedToolsSchema.parse((await client.listTools(undefined, { timeout: TIMEOUT_MS })).tools);
       return await work(
         client,
-        listed.filter((tool: DiscoveredTool): boolean => tool.name !== PERMISSION_PROMPT_TOOL),
+        listed.filter((tool: DiscoveredTool): boolean => !WITHHELD_TOOLS.has(tool.name)),
       );
     } catch (cause) {
       if (cause instanceof MalachiteError) throw cause;

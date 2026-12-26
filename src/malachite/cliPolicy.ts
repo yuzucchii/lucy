@@ -112,17 +112,10 @@ function refused(what: string): Verdict {
 }
 
 /**
- * Decides what happens to a command. It reads the arguments as `mlc` does, and whatever it cannot place is not taken
- * to be harmless.
- *
- * @param args The arguments after `mlc`, one per element.
- * @returns The verdict.
+ * Reads a command line as far as it names commands: their names, the global flags ahead of them, and where the first
+ * word stands that is neither.
  */
-export function classifyCommand(args: readonly string[]): Verdict {
-  if (args[0] === 'mlc') return { kind: 'refused', reason: 'Leave out the leading `mlc`: give the arguments only.' };
-  if (asksForHelp(args)) return READ;
-  if (args.includes('-')) return refused('`-` makes `mlc` wait for what you type');
-
+function locate(args: readonly string[]): { path: string[]; before: string[]; next: number } {
   const path: string[] = [];
   const before: string[] = [];
   let next = 0;
@@ -140,7 +133,48 @@ export function classifyCommand(args: readonly string[]): Verdict {
     path.push(name);
     next++;
   }
+  return { path, before, next };
+}
 
+/**
+ * The commands a command line names, up to the first word that is none.
+ *
+ * @param args The arguments after `mlc`, one per element.
+ * @returns Their names, such as `workflow` and `show`; none when it does not start with a command.
+ */
+export function commandNamed(args: readonly string[]): string[] {
+  return locate(args).path;
+}
+
+/**
+ * The question to `mlc` about a command the bot does not know: it may be new to `mlc`, or guessed.
+ *
+ * @param args The arguments after `mlc`, one per element.
+ * @returns The `help` command that succeeds only when there is such a command, or nothing when the bot knows it.
+ */
+export function unlistedCommand(args: readonly string[]): string[] | undefined {
+  const { path, next } = locate(args);
+  const command = path.join(' ');
+  const word = args[next];
+  // After a command that has none under it, a further word is its argument.
+  if (word === undefined || word.startsWith('-') || (path.length > 0 && !GROUPS.has(command))) return undefined;
+  const asked = word === 'help' ? args.slice(next + 1).filter((t: string): boolean => !t.startsWith('-')) : [word];
+  return ['help', ...path, ...asked];
+}
+
+/**
+ * Decides what happens to a command. It reads the arguments as `mlc` does, and whatever it cannot place is not taken
+ * to be harmless.
+ *
+ * @param args The arguments after `mlc`, one per element.
+ * @returns The verdict.
+ */
+export function classifyCommand(args: readonly string[]): Verdict {
+  if (args[0] === 'mlc') return { kind: 'refused', reason: 'Leave out the leading `mlc`: give the arguments only.' };
+  if (asksForHelp(args)) return READ;
+  if (args.includes('-')) return refused('`-` makes `mlc` wait for what you type');
+
+  const { path, before, next } = locate(args);
   const command = path.join(' ');
   const rule = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (!rule) {

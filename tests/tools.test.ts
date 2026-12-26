@@ -4,7 +4,14 @@ import { z } from 'zod';
 import { LIMITS } from '../src/config';
 import { estimateTokens } from '../src/context/tokens';
 import { callCard } from '../src/discord/confirmCard';
-import type { ChatMessage, Complete, CompletionOptions, ModelReply, ToolDefinition } from '../src/llm/gateway';
+import {
+  type ChatMessage,
+  type Complete,
+  type CompletionOptions,
+  GatewayError,
+  type ModelReply,
+  type ToolDefinition,
+} from '../src/llm/gateway';
 import { type DiscoveredTool, Malachite, type ToolResult } from '../src/malachite/client';
 import type { Verdict } from '../src/malachite/cliPolicy';
 import {
@@ -79,6 +86,18 @@ describe('the model using Malachite for the owner', () => {
     // Thinking starts only once tools are in use.
     expect(first?.options?.reasoningEffort).toBeUndefined();
     expect(second?.options?.reasoningEffort).toBe('high');
+  });
+
+  test("never offers or calls Malachite's own shell", async () => {
+    world.model.state.turns = [[{ name: 'bash', args: { command: 'mlc agent ls' } }]];
+
+    await ask('tell me what the agents are doing');
+
+    expect(offered(world.model.requests[0]?.options)).not.toContain('bash');
+    expect(world.sent().at(-1)?.components ?? []).toEqual([]);
+    expect(last()).toContain('There is no tool called `bash`');
+    await expect(malachite.client.run('bash', { command: 'mlc agent ls' })).rejects.toThrow('does not offer');
+    expect(called()).toEqual([]);
   });
 
   test('does the same for /ask and takes several steps', async () => {
@@ -242,6 +261,51 @@ describe('the model using Malachite for the owner', () => {
     expect(malachite.spawns()).toEqual([{ task: 'fix the bug' }]);
     const agents = await world.bot.slash({ name: 'agents', options: {}, ...from(OWNER) });
     expect(agents.content).toContain('**kid-1**: finished');
+  });
+
+  /** From now on the gateway is too busy for every turn that follows a tool's result, or for every turn. */
+  const busy = (from: 'after a result' | 'the start'): void => {
+    const { complete } = world.model;
+    world.services.model.complete = async (messages: ChatMessage[], options?: CompletionOptions): Promise<ModelReply> => {
+      if (from === 'the start' || messages.at(-1)?.role === 'tool') throw new GatewayError('Too many requests.', 429);
+      return complete(messages, options);
+    };
+  };
+
+  test('says what was done when the model fails after a confirmed call, and does not run it again', async () => {
+    world.model.state.turns = [[{ name: 'post_message', args: POST }]];
+    busy('after a result');
+
+    await ask('post it');
+    const card = readCard(world.sent().at(-1));
+    const result = await press(OWNER, card.confirm);
+
+    const told = result.followups.at(-1)?.content ?? '';
+    expect(told).toContain('could not finish its answer (HTTP 429)');
+    expect(told).toContain('`` post_message `` ran');
+    expect(told).not.toContain('could not answer that');
+    await press(OWNER, card.confirm);
+    expect(called()).toEqual(['post_message']);
+  });
+
+  test('says which calls had run when the model fails after calls that needed no confirmation', async () => {
+    world.model.state.turns = [[{ name: 'list_channels' }, { name: 'list_children' }]];
+    busy('after a result');
+
+    await ask('look around');
+
+    expect(called()).toEqual(['list_channels', 'list_children']);
+    expect(last()).toContain('`` list_channels `` ran\n- `` list_children `` ran');
+  });
+
+  test('reports a plain failure when the model fails before anything ran', async () => {
+    world.model.state.turns = [[{ name: 'list_channels' }]];
+    busy('the start');
+
+    await ask('look around');
+
+    expect(called()).toEqual([]);
+    expect(last()).toContain('could not answer that (HTTP 429)');
   });
 
   test('stops after a bounded number of steps', async () => {

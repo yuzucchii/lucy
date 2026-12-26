@@ -15,6 +15,15 @@ export interface MlcCliOptions {
   maxBytes?: number;
 }
 
+/** What a run of `mlc` gave. */
+export interface MlcResult extends ToolResult {
+  /** Set when `mlc` did not understand the command line, and so did nothing. */
+  usageError?: true;
+}
+
+/** The exit code `mlc` gives for a command line it does not understand. */
+const USAGE_EXIT = 2;
+
 /**
  * Runs the real `mlc` program. It never starts the daemon.
  *
@@ -41,7 +50,8 @@ export class MlcCli {
    * @param args The arguments after `mlc`, one per element.
    * @returns What it printed; `isError` when it failed or was stopped. Rejects when `mlc` cannot be started.
    */
-  run(args: readonly string[]): Promise<ToolResult> {
-    return this.program.run(args);
+  async run(args: readonly string[]): Promise<MlcResult> {
+    const { text, isError, exitCode } = await this.program.output(args);
+    return exitCode === USAGE_EXIT ? { text, isError, usageError: true } : { text, isError };
   }
 }

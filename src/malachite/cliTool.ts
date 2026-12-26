@@ -52,7 +52,7 @@ export function cliTool(help: string, level: keyof typeof RULES = 'owner'): Disc
     name: CLI_TOOL,
     description: [
       ...RULES[level],
-      'There is no shell, so no pipes, redirects, globs or variables. Before the first use of a command, read its arguments with ["<command>", "--help"] (and ["<command>", "<subcommand>", "--help"]); never guess them.',
+      'There is no shell, so no pipes, redirects, globs or variables. For a command you have no example of, read its arguments with ["<command>", "--help"] (and ["<command>", "<subcommand>", "--help"]) first; never guess them.',
       `\`mlc --help\` says:\n${help}`,
     ].join('\n'),
     inputSchema: {

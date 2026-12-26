@@ -132,7 +132,7 @@ describe('the bot on a fake Discord', () => {
   });
 
   test('says so when the model fails', async () => {
-    world.services.complete = async (): Promise<never> => {
+    world.services.model.complete = async (): Promise<never> => {
       throw Object.assign(new Error('boom'), { status: 500 });
     };
     await world.post('hello?', { mention: true });

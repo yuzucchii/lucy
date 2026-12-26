@@ -1,7 +1,15 @@
 import { dirname, join } from 'node:path';
 import { SeyfertError } from 'seyfert';
 import { createClient } from './client';
-import { GATEWAY_BASE_URL, LIMITS, PROFILE_FOLDER, PUSH_TIMEOUT_MS, SOUL_EXAMPLE_FILE } from './config';
+import {
+  AGENT_REPLY_MINUTES,
+  GATEWAY_BASE_URL,
+  LIMITS,
+  PROFILE_FOLDER,
+  PUSH_TIMEOUT_MS,
+  SKILLS_FOLDER,
+  SOUL_EXAMPLE_FILE,
+} from './config';
 import { startIfApplicationFits } from './discord/applicationCheck';
 import { type Env, readEnv } from './env';
 import { createGatewayClient } from './llm/gateway';
@@ -9,8 +17,8 @@ import { MlcCli } from './malachite/cli';
 import { Malachite } from './malachite/client';
 import { Program } from './malachite/program';
 import { GitPush } from './malachite/push';
-import { Refusal } from './refusal';
-import { createServices, type Services } from './services';
+import { Shell } from './malachite/shell';
+import { createServices, type ServiceOptions, type Services } from './services';
 
 function loadEnv(): Env {
   try {
@@ -21,19 +29,34 @@ function loadEnv(): Env {
   }
 }
 
+/** The Malachite agent that answers the owner, when the host set one. */
+function replyAgent({ replies }: Env, secrets: readonly string[]): ServiceOptions['replyAgent'] {
+  if (replies.mode !== 'agent') return undefined;
+  const { agentId, command } = replies;
+  console.info('The Malachite agent of MALACHITE_AGENT_ID answers the owner; the model answers everyone else.');
+  return { agentId, command, env: process.env, secrets, replyMinutes: AGENT_REPLY_MINUTES };
+}
+
+/** The model at the gateway, as the host set it. */
+function gatewayModel({ replies, model }: Env): ServiceOptions['model'] {
+  return {
+    complete: createGatewayClient({
+      apiKey: replies.apiKey,
+      model: model.id,
+      reasoningEffort: model.reasoningEffort,
+      baseUrl: GATEWAY_BASE_URL,
+      maxTokens: LIMITS.answerTokens,
+    }),
+    toolReasoningEffort: model.toolReasoningEffort,
+  };
+}
+
 async function main(): Promise<void> {
   const env = loadEnv();
   const client = createClient();
-  const complete = createGatewayClient({
-    apiKey: env.gatewayApiKey,
-    model: env.model.id,
-    reasoningEffort: env.model.reasoningEffort,
-    baseUrl: GATEWAY_BASE_URL,
-    maxTokens: LIMITS.answerTokens,
-  });
   // Keys the bot holds are blanked out of everything Malachite gives back.
   const remoteToken = env.malachite?.url === undefined ? undefined : env.malachite.token;
-  const secrets = [env.discordToken, env.gatewayApiKey, ...(remoteToken ? [remoteToken] : [])];
+  const secrets = [env.discordToken, env.replies.apiKey, remoteToken].filter((secret) => secret !== undefined);
   const malachite = env.malachite && new Malachite({ ...env.malachite, secrets });
   const cli = env.mlcPath === undefined ? undefined : new MlcCli({ command: env.mlcPath, env: process.env });
   const git = new Program({
@@ -52,12 +75,14 @@ async function main(): Promise<void> {
     profilesPath: join(dirname(env.databasePath), PROFILE_FOLDER),
     profilesOn: env.profilesOn,
     soul: { path: env.soulPath, examplePath: SOUL_EXAMPLE_FILE },
+    skillsPath: SKILLS_FOLDER,
     ownerId: env.ownerId,
-    toolReasoningEffort: env.model.toolReasoningEffort,
-    complete,
+    model: gatewayModel(env),
+    replyAgent: replyAgent(env, secrets),
     malachite,
     cli,
     push: cli && new GitPush(cli, git),
+    shell: new Shell({ env: process.env, mlcPath: env.mlcPath, profilePath: env.bashProfilePath }),
   });
   const running = Object.assign(client, { services });
 
@@ -84,9 +109,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown): void => {
-  if (error instanceof Refusal) {
-    console.error(error.message);
-  } else if (error instanceof SeyfertError && error.metadata?.status === 401) {
+  if (error instanceof SeyfertError && error.metadata?.status === 401) {
     console.error('The bot could not start: Discord rejected the token. Check DISCORD_API_KEY in .env.');
   } else {
     console.error('The bot could not start:', error);

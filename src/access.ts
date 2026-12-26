@@ -68,7 +68,8 @@ export class AccessList {
    */
   static async open(database: Database, ownerId: string | undefined): Promise<AccessList> {
     const users = await database.run((db: Prisma.TransactionClient) => getAllowedUsers(db));
-    return new AccessList(database, ownerId, new Map(users.map((user: AllowedUser): [string, AllowedUser] => [user.userId, user])));
+    const byId = new Map(users.map((user: AllowedUser): [string, AllowedUser] => [user.userId, user]));
+    return new AccessList(database, ownerId, byId);
   }
 
   /**

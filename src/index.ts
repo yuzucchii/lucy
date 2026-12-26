@@ -19,5 +19,6 @@ export * from './scripts';
 export * from './search';
 export * from './serialQueue';
 export * from './services';
+export * from './skills';
 export * from './soul';
 export * from './storage';

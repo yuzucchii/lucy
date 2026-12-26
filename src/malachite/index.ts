@@ -10,5 +10,8 @@ export * from './program';
 export * from './push';
 export * from './redact';
 export * from './replies';
+export * from './replyAgent';
+export * from './replyProgress';
+export * from './shell';
 export * from './toolLoop';
 export * from './toolPolicy';

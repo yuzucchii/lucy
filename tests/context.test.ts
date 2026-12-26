@@ -88,6 +88,24 @@ describe('quoting messages', () => {
     const rendered = renderAnswer('It was [[1]] indeed', new Map([[1, original]]));
     expect(rendered).toBe(`It was\n${quoteMessage(original)}\nindeed`);
   });
+
+  test.each(['[...] Done.', '[…]\nDone.', ' [...] […] Done.'])('drops the stray mark at the start of %j', (answer: string) => {
+    expect(renderAnswer(answer, new Map())).toBe('Done.');
+  });
+
+  test('keeps such a mark anywhere else, and in a quoted message', () => {
+    const cut = message(4, '[...] and so on');
+    expect(renderAnswer('It reads "a [...] b".\n[[1]]', new Map([[1, cut]]))).toBe(
+      `It reads "a [...] b".\n${quoteMessage(cut)}`,
+    );
+  });
+
+  test('is asked for only when the user wants to see a message', () => {
+    const system = buildContext(input({ question: "nothing, i don't need anything ok" })).messages[0]?.content;
+    expect(system).toContain('Show a message only when the user asks to see, find or check what was said');
+    expect(system).toContain('Otherwise quote, repeat and sum up no earlier message');
+    expect(system).not.toContain('or you quote one');
+  });
 });
 
 describe('splitting long answers', () => {

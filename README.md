@@ -2,7 +2,8 @@
 
 A [Seyfert](https://seyfert.dev/) bot that answers from your server's chat history. It stores messages in a
 SQLite database, finds them by typo-tolerant search and answers with `tencent/hy4.1-flash` through the
-Vercel AI Gateway.
+Vercel AI Gateway. A [Malachite agent can write the replies to you](#replies-from-a-malachite-agent), the owner,
+instead, while the people you allow are still answered through the gateway.
 
 It is a private bot: only the people its owner allows get answers ([who may use it](#who-may-use-it)), and it does
 not start while its Discord application is public. It keeps [short profiles](#profiles) of the people who write;
@@ -49,6 +50,83 @@ You need [Node.js](https://nodejs.org/) 26 or newer (it brings `npm`), git, and 
 
 That is all for chat. For Malachite, go on below.
 
+## Replies from a Malachite agent
+
+With `REPLY_MODE=agent` the bot passes what **you**, the owner, write to the Malachite agent of `MALACHITE_AGENT_ID`
+and posts that agent's answer, so that your phone is a remote control for it. Give the agent Claude Code as its model
+and it answers on your Claude subscription; the bot holds no Claude login and never talks to Anthropic.
+
+**Everyone else you allow, admins included, is answered by the model at the gateway**, on the `AI_GATEWAY_API_KEY`.
+Nothing they write, and nothing done for them, reaches the agent or uses your subscription. The [profile
+notes](#profiles) are written through the gateway too, also those about you.
+
+1. Set up [Malachite](#malachite-on-the-server) on the machine the bot runs on, with an agent for the bot.
+2. In Malachite, set that agent's model to Claude Code.
+3. In `.env`: `REPLY_MODE=agent`, `DISCORD_OWNER_ID`, `MALACHITE_AGENT_ID` and `AI_GATEWAY_API_KEY`. A
+   `MALACHITE_MCP_URL` does not do: the bot writes to the agent with `mlc` on its own machine.
+4. In Discord, run `/init` and write in `#lucy`: no mention is needed.
+
+**What you see while it works:**
+
+- One silent status line with the step it is on (`⚙ Step 3: Bash · Run the tests`).
+- A message that notifies you when it needs your approval, with what it wants to run and, under it,
+  [**Allow once** and **Deny**](#approving-from-discord). It says so once it is answered.
+- A message for a plan or questions it leaves you. **You answer those in Malachite.**
+- The answer, in as many messages as it takes, which notifies you too.
+- An hourglass on a message that waits for the one before it.
+
+### Approving from Discord
+
+> **Whoever gets into your Discord account can approve commands on your machine.** Turn on two-factor
+> authentication there, and change your password if a device of yours is lost, which signs it out.
+
+- **Only you** can press the buttons: `DISCORD_OWNER_ID` is checked at every press.
+- A press answers that one request, once (`mlc perm allow --scope once`, or `mlc perm deny`). There is no "always
+  allow". A request that was answered already, is gone, or is not this agent's does nothing.
+- **There are buttons only when the whole request is on the screen.** One too long for a message, one with ` ``` ` in
+  it, or one in which the bot blanked out one of its own keys is shown without buttons: answer it in Malachite. So are
+  all requests shown before the bot was restarted.
+- Malachite groups requests of the same kind (the same command and flags, such as `rm -rf`): a second one raised
+  while the first waits shares its card, and one answer, here or in Malachite, covers both. Only the first is shown.
+  In the same way, after a late Allow (next point) the next command of that kind runs without asking again, even if
+  its file names or other arguments differ.
+- After two minutes Malachite lets the agent go on and tell you it waits (`approvals.detach_after`). The buttons still
+  work, and the agent is told your answer. To have it stop and wait instead, so that its answer surely comes back to
+  Discord: `mlc setting approvals.detach_after never`, which counts for all your agents.
+
+**The agent hears only you.** It has a shell and file tools of its own, which the bot's levels and its **Run** button
+do not govern:
+
+- With your question it is given your `/soul` personality and, outside `#lucy`, your own latest messages of the
+  channel that did not address the bot. No message, name or note of anyone else is passed on. What you paste or quote
+  yourself is yours, and the agent reads it.
+- It can do on your machine whatever its permission mode in Malachite allows. Choose the mode knowing that.
+- **Admins** can chat and read Malachite's status (`/agents` included), but cannot start or message agents, by
+  `/spawn`, through the model or in an agent channel: an agent's finish summary would wake yours.
+- **Members can read what they can see.** Everyone on the `/access` list sees `#lucy`, so your conversation with the
+  agent there, the notices of what it wants to run included; they cannot press the buttons. Write in a channel only
+  you can see if that matters.
+  Their questions to the gateway model may be answered from that history.
+
+**What your own answers give up**, compared with the gateway:
+
+- Answers from the server's history: no search, no quotes with links, no knowledge of what others wrote.
+- [Profiles](#profiles): your answers use none.
+- The **Run** button and the bot's own tools. The agent uses its own.
+- Only text is passed on, and the words of the answer arrive when the agent has finished, not as they are written.
+- Replying to a message shows it to the agent only when you wrote it. A reply to one of the bot's answers is not
+  quoted: the agent has its own memory of what it said, not of which one you mean.
+
+**How it behaves.** The agent answers one of your messages at a time; others are not kept waiting by it. The
+conversation is also in the agent's room in Malachite, which is what the agent remembers. An agent that is off is turned on. The bot waits up to 24 hours for an answer; a
+restart of the bot ends the wait, and the answer is then only in Malachite. `/ask` waits 14 minutes, as long as
+Discord takes an answer to a command, and is refused while an earlier message is being answered. What the agent says
+on its own, with no message of yours waiting, stays in Malachite. A message with `@name` still goes to this agent
+alone. Messages reach the agent as yours, typed at the machine.
+
+The bot relies on `mlc send --wait --json`, `mlc tail --json` and `mlc perm`. It is tested with a stand-in built from Malachite's
+source and help texts, **not yet against a running Malachite**.
+
 ## Settings
 
 Everything is set in `.env` (see [`.env.example`](.env.example)) or in the environment, which wins. Empty counts
@@ -57,12 +135,14 @@ as unset.
 | Variable | What | Default |
 | --- | --- | --- |
 | `DISCORD_API_KEY` | The bot token | required |
+| `REPLY_MODE` | Who writes the replies to you: `gateway`, or `agent` ([a Malachite agent](#replies-from-a-malachite-agent)). Everyone else is always answered through the gateway | `gateway` |
 | `AI_GATEWAY_API_KEY` or `VERCEL_AI_GATEWAY_API_KEY` | Vercel AI Gateway key | required |
 | `DISCORD_OWNER_ID` | The bot's owner, who decides who else may use it | none: nobody has that level |
 | `MODEL_ID` | The model, as the gateway names it | `tencent/hy4.1-flash` |
 | `MODEL_REASONING_EFFORT`, `MODEL_TOOL_REASONING_EFFORT` | How long it may think: in chat, and after a tool call | `none`, `high` |
 | `DATABASE_PATH` | The history | `data/chatbot.db` |
 | `SOUL_PATH` | The personality; its folder must exist | `SOUL.md` |
+| `BASH_PROFILE_PATH` | Your settings for the [bot's shell](#malachite) | `bash_profile` |
 | `PROFILES` | [Profiles](#profiles) of the people who write: `on` or `off` | `on` |
 | `MALACHITE_AGENT_ID` | The Malachite agent the bot acts as over MCP | no MCP |
 | `MALACHITE_MLC_PATH` | The `mlc` program | `mlc` on the `PATH` |
@@ -79,6 +159,8 @@ the database (`data/profiles` unless `DATABASE_PATH` says otherwise).
 | admin | `/access add` by the owner | chat, `/agents` and Malachite's status, `/spawn` and messaging agents, each with their own button, and writing in the [agent channels](#agent-channels) |
 | member | `/access add` by the owner | chat: mentions, replies, `/ask` and [`#lucy`](#the-lucy-channel) |
 | anyone else | | nothing, except `/profile` about themselves |
+
+With [`REPLY_MODE=agent`](#replies-from-a-malachite-agent), admins cannot start or message agents.
 
 - `/access add user:… level:…`, `/access remove user:…` and `/access list` are the owner's. Nobody else can change a
   level, their own included, and nothing written in chat, said by the model or noted in a profile counts.
@@ -280,8 +362,27 @@ backslashes group words, and `;`, `|`, `>`, `$` and `*` are ordinary characters.
 directory.
 
 **Talking to it.** Mention the bot, reply to it or use `/ask`: "what are the agents doing?", "tell the reviewer
-to look at the login fix". The model picks the `mlc` commands itself, reads their `--help`, and uses the MCP tools
-for what the command line lacks, up to 8 turns and 16 calls for one request.
+to look at the login fix". The model picks the MCP tools and `mlc` commands itself, up to 8 turns and 16 calls for
+one request.
+
+**Skills.** The files in `skills/` are short guides that tell the model which tool does what, with worked examples.
+Each has a header: `for` (`owner` or `admin`), `tools` (those it is about) and `keywords`. A request gets the guides
+of the asker's level about tools they have: the one without keywords always, the others when a word of the request
+starts with one of their keywords, within 1,500 estimated tokens. Members get none. A guide is only text in the
+prompt: it allows nothing and skips no **Run** button. The files are read at startup from the folder the bot runs
+in; a broken header stops the start.
+
+**A busy model.** When the AI Gateway answers 429, 502, 503 or 504, the bot asks up to three more times, after the
+wait `Retry-After` names (30 seconds at most; a longer one is not waited for). If the model still fails after tools
+have run, the reply lists those calls. They are not run again.
+
+**Calls written as text.** The gateway sometimes returns the model's tool calls as part of its reply, as tags such as
+`<tool_calls:…>`. The bot reads them and treats them like any other call, with the same permissions and **Run**
+button; a reply it cannot read is asked for again, and the tags are not posted. In what users and tools wrote, the `<`
+of such a tag reaches the model as `‹`, so that it cannot be quoted back as a call.
+
+**Guessed commands.** A command `mlc` does not have is not put on a **Run** button: the model gets `mlc`'s error and
+the help of that command group. So does a command `mlc` did not understand when it ran.
 
 What it chooses is sorted like this (`src/malachite/cliCommands.ts` and `cliPolicy.ts` for `mlc`,
 `toolPolicy.ts` for MCP):
@@ -300,6 +401,22 @@ What it chooses is sorted like this (`src/malachite/cliCommands.ts` and `cliPoli
 - MCP tools that only read run at once; every other one shows its arguments with a **Run** button. `read_file`, the
   web tools and the `code_*` tools are among those: they can open any file on the Mac, send text to the internet or
   run the project's build. **A file you let it read is shown in Discord and sent to the model's provider.**
+
+**The shell (owner only).** The model has a `bash` tool: it runs a command line on the Mac the bot runs on. Every
+command waits for a **Run** button that shows it exactly; none runs unasked, and admins and members have no shell.
+
+- It is the bot's own, not Malachite's `bash`, which is withheld: Malachite runs that one in a sandbox that shuts it
+  off from the daemon, so `mlc` cannot work there.
+- **It is not sandboxed.** A command has the rights of the user the bot runs as. It can change or delete your files,
+  and read them, `.env` included. Read a command before you press Run.
+- Its environment is made by the bot: `PATH` (the folder of `MALACHITE_MLC_PATH`, the bot's `node`, then the bot's
+  own `PATH`), `HOME`, `USER` and the language settings. No key or token of the bot is in it, and no file of your own
+  shell is read. Known keys and text shaped like a credential are blanked out of what it prints; an encoded one is
+  not recognized.
+- Your own settings go in `bash_profile` (copy [`bash_profile.example`](bash_profile.example); `BASH_PROFILE_PATH`
+  names another file).
+- A command starts in your home folder, gets no input, is stopped after 60 seconds, and leaves nothing running. A
+  pipeline fails when any part of it does.
 
 **Commands.**
 
@@ -338,7 +455,8 @@ again after starting agents: it adds what is missing and makes nothing twice. It
 
 - **Talking:** write in an agent's channel; no mention is needed. What the owner or an admin writes goes to that agent
   as typed (text only), with no button. Nothing anyone else writes is passed on, nor anything from a bot or webhook.
-  The chatbot itself does not answer there.
+  The chatbot itself does not answer there. With [`REPLY_MODE=agent`](#replies-from-a-malachite-agent), only what the
+  owner writes is passed on.
 - **Replies:** the agent's messages are posted through a webhook under its name, about ten seconds after each is
   finished, also those written while the bot was off. They ping nobody. The first time, only its latest one is shown.
   Malachite cuts a message at 4,000 bytes; the rest is in its app.

@@ -9,6 +9,8 @@ import {
 } from 'seyfert';
 import { z } from 'zod';
 import { answerQuestion, failureMessage } from '../chat';
+import { ASK_REPLY_MINUTES } from '../config';
+import { type Posted, progressDisplay } from '../discord/progress';
 import { displayName } from '../discord/record';
 import { NO_MENTIONS, type Reply } from '../discord/reply';
 
@@ -56,6 +58,29 @@ export default class AskCommand extends Command {
     const { question, private: ephemeral } = input.data;
     await ctx.deferReply(ephemeral);
 
+    const flags = ephemeral ? MessageFlags.Ephemeral : undefined;
+    // A command has one answer to write in: the status is shown there until the answer takes its place.
+    let written = false;
+    const shownInAnswer: Posted = {
+      edit: (reply: Reply) => {
+        written = true;
+        return ctx.editOrReply({ ...reply });
+      },
+    };
+    const progress = progressDisplay(
+      async (reply: Reply, ping: boolean): Promise<Posted> => {
+        if (!ping) {
+          await shownInAnswer.edit(reply);
+          return shownInAnswer;
+        }
+        // What the owner is needed for is a message of its own: a later status must not take its place, least of all
+        // under its buttons. Until the answer is written in, Discord would take a follow-up for it.
+        if (!written) await shownInAnswer.edit({ content: '-# ⚙ Working…', allowed_mentions: NO_MENTIONS });
+        const notice = await ctx.followup({ ...reply, flags });
+        return { edit: (next: Reply) => notice.edit(next) };
+      },
+      (error: unknown): void => client.logger.warn('Could not show progress on /ask:', error),
+    );
     let answer: Reply[];
     try {
       answer = await answerQuestion(client, client.services, {
@@ -64,15 +89,18 @@ export default class AskCommand extends Command {
         asker: { id: ctx.author.id, name: displayName(ctx.author), roleIds: ctx.member?.roles.keys ?? [] },
         question,
         private: ephemeral,
+        onProgress: progress.show,
+        withinMinutes: ASK_REPLY_MINUTES,
       });
     } catch (error) {
       client.logger.error('Could not answer /ask:', error);
       answer = [{ content: failureMessage(error), allowed_mentions: NO_MENTIONS }];
+    } finally {
+      await progress.close();
     }
 
     const [first, ...rest] = answer;
     await ctx.editOrReply({ ...first });
-    const flags = ephemeral ? MessageFlags.Ephemeral : undefined;
     for (const reply of rest) await ctx.followup({ ...reply, flags });
   }
 }

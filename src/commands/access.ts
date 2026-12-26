@@ -30,7 +30,7 @@ const addOptions = {
     required: true,
     choices: [
       { name: 'member: chat only', value: 'member' },
-      { name: 'admin: chat, read Malachite status, spawn and message agents', value: 'admin' },
+      { name: 'admin: chat, Malachite status; agents too unless a Malachite agent answers you', value: 'admin' },
     ] as const,
   }),
 };

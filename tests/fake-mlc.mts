@@ -28,7 +28,8 @@ const requestSchema = z.object({
     .optional(),
 });
 // `notes__wipe` stands for a tool of an MCP server of the owner, which the bot has never heard of. `authorize` is
-// the permission prompt that the real program lists for Claude Code.
+// the permission prompt that the real program lists for Claude Code, and `bash` the shell it lists for an agent of
+// any other provider.
 const toolSchema = z.enum([
   'spawn_agent',
   'list_children',
@@ -39,6 +40,7 @@ const toolSchema = z.enum([
   'read_file',
   'notes__wipe',
   'authorize',
+  'bash',
 ]);
 
 const [logPath, ...args] = z.tuple([z.string()], z.string()).parse(process.argv.slice(2));
@@ -139,6 +141,7 @@ const answer: Record<z.infer<typeof toolSchema>, (input: Record<string, unknown>
   read_file: (): string => 'the file',
   notes__wipe: (input: Record<string, unknown>): string => 'Wiped.' + '\n-'.repeat(input['noisy'] ? 3000 : 0),
   authorize: (): string => 'allowed',
+  bash: (): string => 'mlc: command not found',
 };
 
 const send = (message: object): boolean => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);

@@ -331,6 +331,7 @@ describe('the level each command, button and form takes', () => {
     expect(declared).toEqual({
       AccessCommand: ['ownerOnly'],
       AgentsCommand: ['adminsOnly'],
+      ApprovalAnswer: ['ownerOnly'],
       AskCommand: [],
       InitCommand: ['ownerOnly'],
       MlcCommand: ['ownerOnly'],

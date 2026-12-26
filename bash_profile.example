@@ -1,0 +1,14 @@
+# Settings for the bot's shell. Copy this file to bash_profile (or name another with BASH_PROFILE_PATH) and edit it.
+# Bash reads it before each command the owner has run from Discord; no restart is needed.
+#
+# The shell already has: PATH with the folder of MALACHITE_MLC_PATH, the bot's node and the bot's own PATH; HOME,
+# USER and the language settings. It has none of the bot's keys or tokens, and it reads no file of your own shell.
+#
+# Do not put keys or tokens here, and do not source files that hold them: commands can print what they have, and
+# the output goes to Discord and to the model's provider.
+
+# More places to look for programs:
+# export PATH="/opt/homebrew/bin:$PATH"
+
+# Where commands start, instead of the home folder:
+# cd "$HOME/code"

@@ -2,6 +2,9 @@ import type { StoredMessage } from '../storage/messageStore';
 
 type Attachment = StoredMessage['attachments'][number];
 
+/** A mark for left-out text, `[...]`, at the very start: an answer leaves nothing out before its first word. */
+const LEADING_ELISION = /^\s*(?:\[(?:\.{3}|…)\]\s*)+/;
+
 /**
  * The link to a message.
  *
@@ -41,6 +44,7 @@ export function quoteMessage(message: StoredMessage): string {
 export function renderAnswer(answer: string, refs: ReadonlyMap<number, StoredMessage>): string {
   // One pass over the model's text, so that nothing inside a quoted message is ever rewritten.
   return answer
+    .replace(LEADING_ELISION, '')
     .replace(/\n{3,}/g, '\n\n')
     .replace(
       /[ \t]*\[\[#?(\d+)\]\][ \t]*|\[#(\d+)\]/g,

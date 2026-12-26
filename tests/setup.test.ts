@@ -12,10 +12,13 @@ import { type Complete, createGatewayClient, GatewayError } from '../src/llm/gat
 
 describe('environment', () => {
   test('accepts either name for the gateway key', () => {
-    expect(readEnv({ DISCORD_API_KEY: 'dummy', VERCEL_AI_GATEWAY_API_KEY: 'fallback' }).gatewayApiKey).toBe('fallback');
+    expect(readEnv({ DISCORD_API_KEY: 'dummy', VERCEL_AI_GATEWAY_API_KEY: 'fallback' }).replies).toEqual({
+      mode: 'gateway',
+      apiKey: 'fallback',
+    });
     expect(
-      readEnv({ DISCORD_API_KEY: 'dummy', AI_GATEWAY_API_KEY: 'first', VERCEL_AI_GATEWAY_API_KEY: 'x' }).gatewayApiKey,
-    ).toBe('first');
+      readEnv({ DISCORD_API_KEY: 'dummy', AI_GATEWAY_API_KEY: 'first', VERCEL_AI_GATEWAY_API_KEY: 'x' }).replies,
+    ).toEqual({ mode: 'gateway', apiKey: 'first' });
   });
 
   test('names what is missing without showing any value', () => {
@@ -39,9 +42,10 @@ describe('environment', () => {
       }),
     ).toEqual({
       discordToken: 'token',
-      gatewayApiKey: 'key',
+      replies: { mode: 'gateway', apiKey: 'key' },
       databasePath: 'data/chatbot.db',
       soulPath: 'SOUL.md',
+      bashProfilePath: 'bash_profile',
       profilesOn: true,
       mlcPath: 'mlc',
       model: { id: 'tencent/hy4.1-flash', reasoningEffort: 'none', toolReasoningEffort: 'high' },
@@ -68,8 +72,10 @@ describe('AI gateway client', () => {
       maxTokens: 100,
       fetch: async (url: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
         Object.assign(seen, { url: String(url), init });
-        return response;
+        // A busy answer is asked for again: each time it is a body not yet read.
+        return response.clone();
       },
+      wait: async (): Promise<void> => {},
     });
 
   test('sends a chat completion for the requested model', async () => {

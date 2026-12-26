@@ -1,7 +1,7 @@
 import { Refusal } from '../refusal';
 
-/** Characters that do not show, or change the order of what shows around them. */
-const UNSEEN = /[\p{Cf}\u007f-\u009f\u2028\u2029]/gu;
+/** Characters that do not show, or change the order of what shows around them. Line breaks and tabs do show. */
+const UNSEEN = /[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/gu;
 /** A word that reads the same without quotes. */
 const PLAIN = /^[\p{L}\p{N}_@%+=:,./#…-]+$/u;
 
