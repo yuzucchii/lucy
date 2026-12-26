@@ -1,0 +1,269 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { z } from 'zod';
+import { Refusal } from '../refusal';
+import { redactSecrets } from './redact';
+import { type ChildAgent, parseChildren, parseReport, parseSpawnedName } from './replies';
+import { isReadOnly } from './toolPolicy';
+
+/** A call to Malachite that failed. */
+export class MalachiteError extends Refusal {
+  /** Tells this error from other refusals in the log. */
+  override name = 'MalachiteError';
+}
+
+/** How to reach Malachite over MCP, and what never to give back. */
+export type MalachiteOptions = (LocalServer | RemoteServer) & {
+  /** The bot's own keys. They are blanked out of everything a tool gives back. */
+  secrets?: readonly string[];
+};
+
+/** `mlc mcp` on the bot's own machine: how to run it and as whom. */
+export interface LocalServer {
+  /** The `mlc` program. */
+  command: string;
+  /** Arguments before `mcp`, for running a stand-in. */
+  commandArgs?: string[];
+  /** The Malachite agent the bot acts as. The agents it starts are that agent's children. */
+  agentId: string;
+  /** `inherit` shows what `mlc` itself reports, which names local paths. */
+  stderr?: 'ignore' | 'inherit';
+  /** A local server has no URL. */
+  url?: undefined;
+}
+
+/** An MCP server reached over Streamable HTTP. */
+export interface RemoteServer {
+  /** Its address. Whether it may be reached without TLS is the caller's to check. */
+  url: string;
+  /** Sent as the bearer token with every request. */
+  token?: string;
+}
+
+/** The arguments of a tool call: a JSON object. */
+export const toolArgumentsSchema = z.record(z.string(), z.json());
+
+/** The arguments of a tool call. */
+export type ToolArguments = z.infer<typeof toolArgumentsSchema>;
+
+/** A tool as the server lists it for the bot's agent. */
+export interface DiscoveredTool {
+  /** What it is called by. */
+  name: string;
+  /** What it does. */
+  description: string;
+  /** The JSON schema of its arguments. */
+  inputSchema: ToolArguments;
+}
+
+/** What a tool gave back. */
+export interface ToolResult {
+  /** Its text. */
+  text: string;
+  /** Whether the tool failed or was refused. */
+  isError: boolean;
+}
+
+const listedToolsSchema = z.array(
+  z.object({ name: z.string().min(1), description: z.string().default(''), inputSchema: toolArgumentsSchema }),
+);
+
+const resultSchema = z.object({
+  content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+  isError: z.boolean().default(false),
+});
+
+/**
+ * Listed by `mlc mcp` for Claude Code's `--permission-prompt-tool` and "not meant to be called directly": it decides
+ * whether another program's tool may run, so it is no tool for the bot.
+ */
+const PERMISSION_PROMPT_TOOL = 'authorize';
+
+/** What `/spawn` and `/agents` need. */
+const SPAWN_TOOLS = ['spawn_agent', 'list_children', 'read_channel'] as const;
+type SpawnTool = (typeof SPAWN_TOOLS)[number];
+
+/** How Malachite names itself in the MCP handshake. */
+const SERVER_NAME = 'malachite';
+
+const TIMEOUT_MS = 60_000;
+/** Longer than the two minutes Malachite holds a call that waits for an approval there, so that its answer arrives. */
+const CALL_TIMEOUT_MS = 150_000;
+/** The most messages `read_channel` gives. */
+const ROOM_MESSAGES = 200;
+
+/**
+ * Malachite over MCP: through `mlc mcp` on stdio, or at a URL over Streamable HTTP. One short session per call, so a
+ * restarted server needs no reconnecting. A started program gets the MCP library's minimal environment, never the
+ * bot's keys; a server at a URL gets its own token and nothing else.
+ *
+ * Which tools may run unasked is not decided here: `MalachiteGate` is the only caller.
+ */
+export class Malachite {
+  /**
+   * @param options How to reach the server.
+   */
+  constructor(
+    /** How to reach the server. */
+    private readonly options: MalachiteOptions,
+  ) {}
+
+  /**
+   * Lists the tools the server offers the bot's agent. Changes nothing.
+   *
+   * @returns The tools.
+   */
+  async tools(): Promise<DiscoveredTool[]> {
+    return this.session((_: Client, tools: DiscoveredTool[]): Promise<DiscoveredTool[]> => Promise.resolve(tools));
+  }
+
+  /**
+   * Calls one of the listed tools.
+   *
+   * @param tool Its name.
+   * @param args Its arguments, sent as they are.
+   * @returns What it gave back, also when it refused.
+   */
+  async run(tool: string, args: ToolArguments): Promise<ToolResult> {
+    return this.invoke(tool, args, [tool], `Malachite does not offer this agent a tool called \`${tool}\`.`);
+  }
+
+  /**
+   * Connects and makes sure the agent is offered the spawn tools. Changes nothing.
+   *
+   * @returns The agents it has started.
+   */
+  async check(): Promise<ChildAgent[]> {
+    return this.children();
+  }
+
+  /**
+   * Starts an agent with exactly `task`.
+   *
+   * @param task What the agent is told.
+   * @returns The new agent's name.
+   */
+  async spawn(task: string): Promise<string> {
+    const reply = await this.call('spawn_agent', { task });
+    const name = parseSpawnedName(reply);
+    if (!name) {
+      throw new MalachiteError(
+        'Malachite took the task, but its answer did not name the new agent. Look in the Malachite app before trying again.',
+      );
+    }
+    return name;
+  }
+
+  /**
+   * Lists the agents started by the bot's own Malachite agent.
+   *
+   * @returns The agents.
+   */
+  async children(): Promise<ChildAgent[]> {
+    return parseChildren(await this.call('list_children', {}));
+  }
+
+  /**
+   * Looks for the finish summary a child sent back, in the room of the bot's own Malachite agent.
+   *
+   * @param child The child's name.
+   * @returns The summary, or undefined when there is none yet.
+   */
+  async report(child: string): Promise<string | undefined> {
+    return parseReport(await this.call('read_channel', { limit: ROOM_MESSAGES }), child);
+  }
+
+  /** Calls a tool of `/spawn` or `/agents` and gives back its text. A refusal is a {@link MalachiteError}. */
+  private async call(tool: SpawnTool, args: ToolArguments): Promise<string> {
+    const { text, isError } = await this.invoke(
+      tool,
+      args,
+      SPAWN_TOOLS,
+      'Malachite does not offer this agent the spawn tools. Check MALACHITE_AGENT_ID and that the agent may spawn agents.',
+    );
+    // Malachite's own refusals say what to do, for example that the agent is offline.
+    if (isError) throw new MalachiteError(`Malachite refused: ${text}`);
+    return text;
+  }
+
+  /** Calls `tool` in a session in which all of `needed` are listed; `missing` says what it means when they are not. */
+  private async invoke(
+    tool: string,
+    args: ToolArguments,
+    needed: readonly string[],
+    missing: string,
+  ): Promise<ToolResult> {
+    let sent = false;
+    try {
+      return await this.session(async (client: Client, tools: DiscoveredTool[]): Promise<ToolResult> => {
+        const offered = new Set(tools.map((listed: DiscoveredTool): string => listed.name));
+        if (!needed.every((name: string): boolean => offered.has(name))) throw new MalachiteError(missing);
+        sent = true;
+        const answer = await client.callTool({ name: tool, arguments: args }, { timeout: CALL_TIMEOUT_MS });
+        const result = resultSchema.parse(answer);
+        const text = result.content.map((part: (typeof result.content)[number]): string => part.text ?? '').join('');
+        return { text: redactSecrets(text, this.options.secrets ?? []), isError: result.isError };
+      });
+    } catch (cause) {
+      // A call that only reads can simply be made again.
+      if (!sent || isReadOnly(tool)) throw cause;
+      throw new MalachiteError(
+        `Malachite did not confirm, so \`${tool}\` may or may not have run. Look in the Malachite app before trying again.`,
+        { cause },
+      );
+    }
+  }
+
+  /** Runs `work` in a session of its own. Failures are {@link MalachiteError}s that name no path or address. */
+  private async session<T>(work: (client: Client, tools: DiscoveredTool[]) => Promise<T>): Promise<T> {
+    const client = new Client({ name: 'discord-chatbot', version: '1.0.0' });
+    const transport = this.transport();
+    try {
+      await client.connect(transport, { timeout: TIMEOUT_MS });
+      // Which tools run without a confirmation is decided by their names, which mean that only on Malachite.
+      if (client.getServerVersion()?.name !== SERVER_NAME) {
+        throw new MalachiteError('The MCP server at the other end is not Malachite, so the bot uses none of its tools.');
+      }
+      const listed = listedToolsSchema.parse((await client.listTools(undefined, { timeout: TIMEOUT_MS })).tools);
+      return await work(
+        client,
+        listed.filter((tool: DiscoveredTool): boolean => tool.name !== PERMISSION_PROMPT_TOOL),
+      );
+    } catch (cause) {
+      if (cause instanceof MalachiteError) throw cause;
+      throw new MalachiteError(
+        this.options.url === undefined
+          ? 'Could not reach Malachite. Check that it is running, and MALACHITE_AGENT_ID and MALACHITE_MLC_PATH.'
+          : 'Could not reach Malachite. Check that the server is running, and MALACHITE_MCP_URL and MALACHITE_MCP_TOKEN.',
+        { cause },
+      );
+    } finally {
+      // A server that keeps sessions is told that this one is over. What the call gave stands either way, and the
+      // error could name the address, so only the fact is logged.
+      if (transport instanceof StreamableHTTPClientTransport) {
+        await transport.terminateSession().catch((): void => console.warn('Could not end an MCP session.'));
+      }
+      await client.close();
+    }
+  }
+
+  /** A new connection to the server, not yet open. */
+  private transport(): StdioClientTransport | StreamableHTTPClientTransport {
+    const { options } = this;
+    if (options.url !== undefined) {
+      const headers: Record<string, string> = options.token ? { Authorization: `Bearer ${options.token}` } : {};
+      return new StreamableHTTPClientTransport(new URL(options.url), {
+        requestInit: { headers },
+        // A redirect elsewhere must not take the token with it.
+        redirectPolicy: 'same-origin',
+      });
+    }
+    const { command, commandArgs = [], agentId, stderr = 'ignore' } = options;
+    // `--no-autostart`: the bot never starts or restarts the daemon.
+    return new StdioClientTransport({
+      command,
+      args: [...commandArgs, 'mcp', '--agent', agentId, '--no-autostart'],
+      stderr,
+    });
+  }
+}

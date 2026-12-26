@@ -1,0 +1,35 @@
+{
+  "name": "seyfert-chatbot",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "generate": "prisma generate",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run generate && tsc -p tsconfig.json",
+    "start": "npm run build && node --env-file-if-exists=.env dist/main.js",
+    "check": "npm run generate && tsc -p tsconfig.check.json && oxlint --type-aware --deny-warnings",
+    "test": "npm run generate && vitest run",
+    "seed": "npm run build && node --env-file-if-exists=.env dist/scripts/seed.js",
+    "malachite:check": "npm run build && node --env-file-if-exists=.env dist/scripts/malachiteCheck.js",
+    "bench": "npm run build && node dist/scripts/bench.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@prisma/adapter-better-sqlite3": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "seyfert": "^6.2.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@slipher/testing": "^2.1.0",
+    "@types/node": "^26.6.12",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "prisma": "^7.10.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

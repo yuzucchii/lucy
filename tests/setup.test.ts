@@ -1,0 +1,191 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { type Dirent, mkdtempSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { describe, expect, test } from 'vitest';
+import { z } from 'zod';
+import { DEFAULT_MODEL_ID, DEFAULT_REASONING_EFFORT, GATEWAY_BASE_URL } from '../src/config';
+import { inviteUrl } from '../src/discord/invite';
+import { channelPermissions, type PermissionInput } from '../src/discord/permissions';
+import { type Env, readEnv } from '../src/env';
+import { type Complete, createGatewayClient, GatewayError } from '../src/llm/gateway';
+
+describe('environment', () => {
+  test('accepts either name for the gateway key', () => {
+    expect(readEnv({ DISCORD_API_KEY: 'dummy', VERCEL_AI_GATEWAY_API_KEY: 'fallback' }).gatewayApiKey).toBe('fallback');
+    expect(
+      readEnv({ DISCORD_API_KEY: 'dummy', AI_GATEWAY_API_KEY: 'first', VERCEL_AI_GATEWAY_API_KEY: 'x' }).gatewayApiKey,
+    ).toBe('first');
+  });
+
+  test('names what is missing without showing any value', () => {
+    expect(() => readEnv({})).toThrow(/DISCORD_API_KEY[\s\S]*AI_GATEWAY_API_KEY \(or VERCEL_AI_GATEWAY_API_KEY\)/);
+    const incomplete = (): Env => readEnv({ DISCORD_API_KEY: 'super-secret-value' });
+    expect(incomplete).toThrow('AI_GATEWAY_API_KEY');
+    expect(incomplete).not.toThrow('super-secret-value');
+  });
+
+  test('treats blank variables as unset, and trims the others', () => {
+    expect(() => readEnv({ DISCORD_API_KEY: '  ', AI_GATEWAY_API_KEY: ' ' })).toThrow(
+      /DISCORD_API_KEY[\s\S]*AI_GATEWAY_API_KEY/,
+    );
+    expect(
+      readEnv({
+        DISCORD_API_KEY: ' token ',
+        AI_GATEWAY_API_KEY: '  ',
+        VERCEL_AI_GATEWAY_API_KEY: ' key ',
+        DATABASE_PATH: '  ',
+        MALACHITE_AGENT_ID: '  ',
+      }),
+    ).toEqual({
+      discordToken: 'token',
+      gatewayApiKey: 'key',
+      databasePath: 'data/chatbot.db',
+      soulPath: 'SOUL.md',
+      mlcPath: 'mlc',
+      model: { id: 'tencent/hy4.1-flash', reasoningEffort: 'none', toolReasoningEffort: 'high' },
+    });
+    expect(
+      readEnv({
+        DISCORD_API_KEY: 'token',
+        AI_GATEWAY_API_KEY: 'key',
+        DATABASE_PATH: ' other.db ',
+        MALACHITE_AGENT_ID: ' ag_1 ',
+        MALACHITE_MLC_PATH: ' /x/mlc ',
+      }),
+    ).toMatchObject({ databasePath: 'other.db', mlcPath: '/x/mlc', malachite: { agentId: 'ag_1', command: '/x/mlc' } });
+  });
+});
+
+describe('AI gateway client', () => {
+  const client = (response: Response, seen: { url?: string; init?: RequestInit | undefined } = {}): Complete =>
+    createGatewayClient({
+      apiKey: 'dummy-key',
+      model: DEFAULT_MODEL_ID,
+      reasoningEffort: DEFAULT_REASONING_EFFORT,
+      baseUrl: GATEWAY_BASE_URL,
+      maxTokens: 100,
+      fetch: async (url: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+        Object.assign(seen, { url: String(url), init });
+        return response;
+      },
+    });
+
+  test('sends a chat completion for the requested model', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const answer = await client(Response.json({ choices: [{ message: { content: ' hi ' } }] }), seen)([
+      { role: 'user', content: 'hello' },
+    ]);
+
+    expect(answer).toMatchObject({ content: 'hi', toolCalls: [] });
+    expect(seen.url).toBe('https://ai-gateway.vercel.sh/v1/chat/completions');
+    expect(seen.init?.headers).toMatchObject({ authorization: 'Bearer dummy-key' });
+    expect(JSON.parse(z.string().parse(seen.init?.body))).toEqual({
+      model: 'tencent/hy4.1-flash',
+      messages: [{ role: 'user', content: 'hello' }],
+      max_tokens: 100,
+      reasoning_effort: 'none',
+      stream: false,
+    });
+  });
+
+  test('offers tools and reads the calls the model asks for', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const call = { id: 'call_1', type: 'function', function: { name: 'list_channels', arguments: '{}' } };
+    const thought = [{ type: 'reasoning.text', text: 'Look first.' }];
+    const response = Response.json({
+      choices: [{ message: { content: null, tool_calls: [call], reasoning_details: thought } }],
+    });
+    const tool = { name: 'list_channels', description: 'Lists.', parameters: { type: 'object' } };
+
+    const reply = await client(response, seen)([{ role: 'user', content: 'hello' }], {
+      tools: [tool],
+      reasoningEffort: 'high',
+    });
+
+    expect(JSON.parse(z.string().parse(seen.init?.body))).toMatchObject({
+      tools: [{ type: 'function', function: tool }],
+      tool_choice: 'auto',
+      reasoning_effort: 'high',
+    });
+    expect(reply.toolCalls).toEqual([{ id: 'call_1', name: 'list_channels', arguments: '{}' }]);
+    // What goes back into the conversation is what came, the thinking included.
+    expect(reply.message).toEqual({ role: 'assistant', content: '', tool_calls: [call], reasoning_details: thought });
+  });
+
+  test('reports refusals and empty answers', async () => {
+    const unpaid = client(Response.json({ error: { message: 'no credit' } }, { status: 402 }))([]);
+    await expect(unpaid).rejects.toMatchObject({ status: 402 });
+    await expect(unpaid).rejects.toThrow('no credit');
+    await expect(client(new Response('<html>', { status: 502 }))([])).rejects.toThrow(GatewayError);
+    await expect(client(Response.json({ choices: [{ finish_reason: 'length' }] }))([])).rejects.toThrow('length');
+  });
+});
+
+describe('invite link', () => {
+  test('asks for the bot and its commands with only the permissions it uses', () => {
+    const url = new URL(inviteUrl('123456789'));
+    expect(url.searchParams.get('client_id')).toBe('123456789');
+    expect(url.searchParams.get('scope')).toBe('bot applications.commands');
+    // View Channel, Send Messages, Read Message History, Send Messages in Threads.
+    expect(url.searchParams.get('permissions')).toBe(String((1n << 10n) | (1n << 11n) | (1n << 16n) | (1n << 38n)));
+  });
+});
+
+describe('channel permissions', () => {
+  const VIEW = 1n << 10n;
+  const base: PermissionInput = {
+    guildId: 'g',
+    ownerId: 'owner',
+    memberId: 'm',
+    memberRoleIds: ['staff'],
+    roles: [
+      { id: 'g', permissions: String(VIEW) },
+      { id: 'staff', permissions: '0' },
+      { id: 'admin', permissions: String(1n << 3n) },
+    ],
+    overwrites: [],
+  };
+  const sees = (change: Partial<PermissionInput>): boolean =>(channelPermissions({ ...base, ...change }) & VIEW) !== 0n;
+  const hidden = { id: 'g', type: 0, allow: '0', deny: String(VIEW) };
+
+  test('follows Discord: everyone, then roles, then the member', () => {
+    expect(sees({})).toBe(true);
+    expect(sees({ overwrites: [hidden] })).toBe(false);
+    expect(sees({ overwrites: [hidden, { id: 'staff', type: 0, allow: String(VIEW), deny: '0' }] })).toBe(true);
+    expect(sees({ overwrites: [{ id: 'm', type: 1, allow: '0', deny: String(VIEW) }] })).toBe(false);
+  });
+
+  test('lets the owner and administrators see everything', () => {
+    expect(sees({ overwrites: [hidden], memberId: 'owner' })).toBe(true);
+    expect(sees({ overwrites: [hidden], memberRoleIds: ['admin'] })).toBe(true);
+  });
+});
+
+describe('a fresh copy of the project', () => {
+  // A rule that matches more than it means to keeps source out of the repository, and nothing else notices:
+  // the folder is still there on the machine it was written on.
+  test('has every source file: .gitignore leaves none of them out', () => {
+    const root = resolve(__dirname, '..');
+    const elsewhere = mkdtempSync(join(tmpdir(), 'ignore-'));
+    // No ignore rules of the machine's own: only the project's count.
+    const env = { PATH: process.env.PATH, HOME: elsewhere, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    execFileSync('git', ['init', '--quiet', elsewhere], { env });
+    const files = ['src', 'tests', 'prisma', 'deploy']
+      .flatMap((folder: string): Dirent[] => readdirSync(join(root, folder), { recursive: true, withFileTypes: true }))
+      .filter((entry: Dirent): boolean => entry.isFile())
+      .map((entry: Dirent): string => relative(root, join(entry.parentPath, entry.name)))
+      .filter((file: string): boolean => !file.startsWith('src/generated/'));
+
+    const checked = spawnSync(
+      'git',
+      ['--git-dir', join(elsewhere, '.git'), '--work-tree', root, 'check-ignore', '--no-index', '--stdin'],
+      { cwd: root, env, input: files.join('\n'), encoding: 'utf8' },
+    );
+
+    expect(files).toContain('src/profiles/learner.ts');
+    expect(checked.stdout).toBe('');
+    // `check-ignore` ends with 1 when none of the files is ignored.
+    expect(checked.status).toBe(1);
+  });
+});

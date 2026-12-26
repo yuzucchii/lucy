@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps the bot running on a Mac. Copy to ~/Library/LaunchAgents/, then replace /PATH/TO/chatbot and /PATH/TO/node.
+  It holds no settings and no secrets: those are in the bot's .env file.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>discord-chatbot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/PATH/TO/node</string>
+    <string>--env-file=.env</string>
+    <string>dist/main.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/PATH/TO/chatbot</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>/PATH/TO/chatbot/data/bot.log</string>
+  <key>StandardErrorPath</key>
+  <string>/PATH/TO/chatbot/data/bot.log</string>
+</dict>
+</plist>

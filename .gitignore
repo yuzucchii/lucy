@@ -1,0 +1,20 @@
+node_modules/
+dist/
+# The Prisma client, generated from prisma/schema.prisma.
+src/generated/
+data/
+# The profile files, when DATABASE_PATH puts them in the project folder. Only there: src/profiles/ is source.
+/profiles/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+# Placeholders only.
+!.env.example
+# The owner's personality for the bot, and the drafts it is saved through.
+SOUL.md
+SOUL.md.*
+commands.json
+seyfert.log
+.scratch/

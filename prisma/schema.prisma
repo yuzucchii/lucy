@@ -1,0 +1,156 @@
+// Introspected with `prisma db pull` from the database that `src/storage/schema.ts` creates, then corrected where
+// introspection cannot describe SQLite. Each corrected line says so. A new `db pull` undoes the corrections.
+// The database is created by the bot itself: never run `prisma db push` or `prisma migrate` against it.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model allowed_users {
+  user_id  String @id // pulled as `String?`, see `channel_sync`
+  level    String // 'member' or 'admin', which the table's CHECK holds it to
+  added_at BigInt // pulled as `Int`: milliseconds need 64 bits
+}
+
+model channel_sync {
+  channel_id    String @id // pulled as `String?`: SQLite calls a TEXT primary key nullable; the bot never writes NULL
+  newest_id     String
+  oldest_id     String
+  reached_start Int
+}
+
+model channels {
+  id               String  @id // pulled as `String?`, see `channel_sync`
+  guild_id         String
+  thread_parent_id String?
+  private_thread   Int
+
+  @@index([guild_id], map: "channels_by_guild")
+}
+
+model deleted_messages {
+  id BigInt @id // pulled as `Int`: a Discord snowflake needs 64 bits
+}
+
+model messages {
+  id           BigInt  @id // pulled as `Int`: a Discord snowflake needs 64 bits
+  guild_id     String
+  channel_id   String
+  author_id    String
+  author_name  String
+  content      String
+  attachments  String
+  extra_text   String
+  search_text  String
+  created_at   BigInt // pulled as `Int`: milliseconds need 64 bits
+  edited_at    BigInt? // pulled as `Int`: milliseconds need 64 bits
+  bot_exchange Int
+
+  @@index([channel_id, id], map: "messages_by_channel")
+}
+
+/// The FTS5 index over `messages`. Written by triggers only.
+model messages_fts {
+  rowid       BigInt  @id // added: the key of an FTS5 table is its hidden rowid
+  search_text String? // pulled as `Unsupported("")`: FTS5 columns have no type
+  scope       String? // pulled as `Unsupported("")`: FTS5 columns have no type
+}
+
+/// Internal to FTS5: read only.
+model messages_fts_config {
+  k String  @id // pulled as `Unsupported("")`
+  v BigInt? // pulled as `Unsupported("")`
+}
+
+/// Internal to FTS5: read only.
+model messages_fts_data {
+  id    BigInt @id // pulled as `Int`: FTS5 packs a segment and a page number into it
+  block Bytes?
+}
+
+/// Internal to FTS5: read only.
+model messages_fts_docsize {
+  id BigInt @id // pulled as `Int`: the rowid of the message
+  sz Bytes?
+}
+
+/// Internal to FTS5: read only.
+model messages_fts_idx {
+  segid BigInt // pulled as `Unsupported("")`
+  term  Bytes // pulled as `Unsupported("")`
+  pgno  BigInt? // pulled as `Unsupported("")`
+
+  @@id([segid, term])
+}
+
+model profile_cursors {
+  channel_id String @id // pulled as `String?`, see `channel_sync`
+  message_id BigInt // pulled as `Int`: a Discord snowflake needs 64 bits
+}
+
+model profile_opt_outs {
+  user_id      String @id // pulled as `String?`, see `channel_sync`
+  opted_out_at BigInt // pulled as `Int`: milliseconds need 64 bits
+}
+
+model profiles {
+  user_id      String @id // pulled as `String?`, see `channel_sync`
+  updated_at   BigInt // pulled as `Int`: milliseconds need 64 bits
+  detail_count Int
+}
+
+model spawned_agents {
+  name       String @id // pulled as `String?`, see `channel_sync`
+  started_at BigInt // pulled as `Int`: milliseconds need 64 bits
+}
+
+model vocab {
+  id   Int    @id @default(autoincrement())
+  word String @unique(map: "sqlite_autoindex_vocab_1")
+}
+
+model vocab_deletes {
+  variant String
+  word_id Int
+
+  @@id([variant, word_id])
+}
+
+/// The trigram index over `vocab`. The bot adds each new word to it, as FTS5 asks of an external-content table.
+model vocab_fts {
+  rowid BigInt  @id // added: the key of an FTS5 table is its hidden rowid
+  word  String? // pulled as `Unsupported("")`: FTS5 columns have no type
+}
+
+/// Internal to FTS5: read only.
+model vocab_fts_config {
+  k String  @id // pulled as `Unsupported("")`
+  v BigInt? // pulled as `Unsupported("")`
+}
+
+/// Internal to FTS5: read only.
+model vocab_fts_data {
+  id    BigInt @id // pulled as `Int`, see `messages_fts_data`
+  block Bytes?
+}
+
+/// Internal to FTS5: read only.
+model vocab_fts_docsize {
+  id BigInt @id // pulled as `Int`: the rowid of the word
+  sz Bytes?
+}
+
+/// Internal to FTS5: read only.
+model vocab_fts_idx {
+  segid BigInt // pulled as `Unsupported("")`
+  term  Bytes // pulled as `Unsupported("")`
+  pgno  BigInt? // pulled as `Unsupported("")`
+
+  @@id([segid, term])
+}
