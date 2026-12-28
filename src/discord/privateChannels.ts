@@ -1,4 +1,5 @@
 import { type APIChannel, type ChannelType, OverwriteType, PermissionFlagsBits, SeyfertError, type UsingClient } from 'seyfert';
+import type { AccessAudience } from '../access';
 import { Refusal } from '../refusal';
 import { channelPermissions, type PermissionInput } from './permissions';
 
@@ -8,14 +9,12 @@ export type Overwrite = PermissionInput['overwrites'][number];
 /** An exception the bot writes. */
 export type TypedOverwrite = Overwrite & { type: OverwriteType };
 
-/** Who a private channel is for. */
-export interface Audience {
+/** Who a private channel is for, and where it is. */
+export interface Audience extends AccessAudience {
   /** The server, whose id is also the id of its `@everyone` role. */
   guildId: string;
   /** The bot's user id. */
   botId: string;
-  /** The members who may see the channel. */
-  viewers: readonly string[];
 }
 
 /** A channel as far as private channels care. */
@@ -50,6 +49,16 @@ export interface KeptChannel {
   channelId: string;
 }
 
+/** A place that makes private channels and keeps them so. */
+export interface PrivateRooms {
+  /**
+   * Puts right who sees its channels.
+   *
+   * @returns The channels that are not as they should be and stay so.
+   */
+  secure(): Promise<string[]>;
+}
+
 /** A permission and what Discord calls it. */
 export type NamedPermission = readonly [bigint, string];
 
@@ -62,22 +71,33 @@ const TALK: bigint =
 
 /**
  * The exceptions that hide a channel from everyone but its audience. A server's own administrators see it anyway.
+ * People are shut out by name only where a role is let in: without one, nobody comes in who is not named.
  *
  * @param audience Who it is for.
  * @param botAlso What the bot does in the channel besides talking. It must hold that in the server.
  * @returns The exceptions, as Discord takes them.
  */
-export function privateOverwrites({ guildId, botId, viewers }: Audience, botAlso: bigint): TypedOverwrite[] {
-  const member = (id: string, allow: bigint): TypedOverwrite => ({
+export function privateOverwrites(audience: Audience, botAlso: bigint): TypedOverwrite[] {
+  const { guildId, botId, users, roles, shutOut } = audience;
+  const others = (ids: readonly string[]): string[] => ids.filter((id: string): boolean => id !== botId);
+  const letIn = (id: string, type: OverwriteType, allow: bigint): TypedOverwrite => ({
     id,
-    type: OverwriteType.Member,
+    type,
     allow: String(allow),
     deny: '0',
   });
+  const keepOut = (id: string, type: OverwriteType): TypedOverwrite => ({
+    id,
+    type,
+    allow: '0',
+    deny: String(PermissionFlagsBits.ViewChannel),
+  });
   return [
-    { id: guildId, type: OverwriteType.Role, allow: '0', deny: String(PermissionFlagsBits.ViewChannel) },
-    member(botId, TALK | botAlso),
-    ...viewers.filter((id: string): boolean => id !== botId).map((id: string): TypedOverwrite => member(id, TALK)),
+    keepOut(guildId, OverwriteType.Role),
+    letIn(botId, OverwriteType.Member, TALK | botAlso),
+    ...others(users).map((id: string): TypedOverwrite => letIn(id, OverwriteType.Member, TALK)),
+    ...roles.map((id: string): TypedOverwrite => letIn(id, OverwriteType.Role, TALK)),
+    ...(roles.length ? others(shutOut) : []).map((id: string): TypedOverwrite => keepOut(id, OverwriteType.Member)),
   ];
 }
 
@@ -102,18 +122,21 @@ export function sameOverwrites(found: readonly Overwrite[], wanted: readonly Ove
  *
  * @param found The exceptions the channel has.
  * @param audience Who it is for.
- * @returns Whether `@everyone` is not shut out, or a role or another member is let in.
+ * @returns Whether `@everyone` is not kept out, another role or member is let in, or somebody who is to be shut out can
+ *   come in with a role.
  */
-export function openToOthers(found: readonly Overwrite[], { guildId, botId, viewers }: Audience): boolean {
+export function openToOthers(found: readonly Overwrite[], audience: Audience): boolean {
+  const { guildId, botId, users, roles, shutOut } = audience;
   const view = PermissionFlagsBits.ViewChannel;
-  const everyone = found.find((overwrite: Overwrite): boolean => overwrite.id === guildId);
-  if (!everyone || !(BigInt(everyone.deny) & view)) return true;
-  const inside = new Set([botId, ...viewers]);
-  return found.some(
-    (overwrite: Overwrite): boolean =>
-      (BigInt(overwrite.allow) & view) !== 0n &&
-      (overwrite.type !== OverwriteType.Member || !inside.has(overwrite.id)),
-  );
+  const keptOut = (id: string): boolean =>
+    found.some((overwrite: Overwrite): boolean => overwrite.id === id && (BigInt(overwrite.deny) & view) !== 0n);
+  if (!keptOut(guildId)) return true;
+  const letIn = found.filter((overwrite: Overwrite): boolean => (BigInt(overwrite.allow) & view) !== 0n);
+  const isMember = ({ type }: Overwrite): boolean => type === OverwriteType.Member;
+  const belongs = (overwrite: Overwrite): boolean =>
+    isMember(overwrite) ? overwrite.id === botId || users.includes(overwrite.id) : roles.includes(overwrite.id);
+  if (!letIn.every(belongs)) return true;
+  return !letIn.every(isMember) && !shutOut.every((id: string): boolean => id === botId || keptOut(id));
 }
 
 /**
@@ -147,18 +170,32 @@ export function seenChannel(channel: APIChannel): SeenChannel {
   };
 }
 
+/** Those of some users who are in a server. Discord takes no permissions for people who are not. */
+async function membersAmong(client: ServerClient, guildId: string, userIds: readonly string[]): Promise<string[]> {
+  const members: string[] = [];
+  for (const userId of userIds) {
+    try {
+      await client.proxy.guilds(guildId).members(userId).get();
+      members.push(userId);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+  return members;
+}
+
 /**
  * Reads a server's channels and what the bot may do there, as they are now.
  *
  * @param client Discord.
  * @param guildId The server.
- * @param allowed The users a channel is for; those who are not in the server are left out.
+ * @param allowed Whom a channel is for; people and roles that the server does not have are left out.
  * @returns The server.
  */
 export async function viewServer(
   client: ServerClient,
   guildId: string,
-  allowed: readonly string[],
+  allowed: AccessAudience,
 ): Promise<ServerView> {
   const guild = client.proxy.guilds(guildId);
   const [channels, roles, me] = await Promise.all([
@@ -166,16 +203,16 @@ export async function viewServer(
     guild.roles.get(),
     guild.members(client.botId).get(),
   ]);
-  const viewers: string[] = [];
-  // Discord takes no permissions for people who are not in the server.
-  for (const userId of allowed) {
-    try {
-      await guild.members(userId).get();
-      viewers.push(userId);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
-  }
+  const known = new Set(roles.map(({ id }: { id: string }): string => id));
+  const letIn = allowed.roles.filter((roleId: string): boolean => known.has(roleId));
+  const audience: Audience = {
+    guildId,
+    botId: client.botId,
+    users: await membersAmong(client, guildId, allowed.users),
+    roles: letIn,
+    // Asked only where it matters: nobody comes in by a role when none is let in.
+    shutOut: letIn.length ? await membersAmong(client, guildId, allowed.shutOut) : [],
+  };
   const held = channelPermissions({
     guildId,
     // A bot cannot own a server.
@@ -185,7 +222,7 @@ export async function viewServer(
     roles,
     overwrites: [],
   });
-  return { audience: { guildId, botId: client.botId, viewers }, channels: channels.map(seenChannel), held };
+  return { audience, channels: channels.map(seenChannel), held };
 }
 
 /**
@@ -231,21 +268,21 @@ export async function keepPrivate(
  *
  * @param client Discord.
  * @param kept The channels.
- * @param allowed The users they are for.
+ * @param allowedIn Says whom they are for in a server.
  * @param botAlso What the bot does in them besides talking.
  * @returns The channels that are not as they should be and stay so.
  */
 export async function keepAllPrivate(
   client: ServerClient,
   kept: readonly KeptChannel[],
-  allowed: readonly string[],
+  allowedIn: (guildId: string) => AccessAudience,
   botAlso: bigint,
 ): Promise<string[]> {
   const outdated: string[] = [];
   for (const guildId of new Set(kept.map((one: KeptChannel): string => one.guildId))) {
     let server: ServerView;
     try {
-      server = await viewServer(client, guildId, allowed);
+      server = await viewServer(client, guildId, allowedIn(guildId));
     } catch (error) {
       // A server the bot was removed from: there is nothing to secure, and the others still need it.
       if (isNotThere(error)) continue;
@@ -257,4 +294,14 @@ export async function keepAllPrivate(
     }
   }
   return outdated;
+}
+
+/**
+ * Puts right who sees the private channels of several places, after who may see them has changed.
+ *
+ * @param places What keeps the channels.
+ * @returns The channels that are not as they should be and stay so.
+ */
+export async function secureAll(places: readonly PrivateRooms[]): Promise<string[]> {
+  return (await Promise.all(places.map((place: PrivateRooms): Promise<string[]> => place.secure()))).flat();
 }

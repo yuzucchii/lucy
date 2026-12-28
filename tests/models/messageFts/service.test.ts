@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type Database, openDatabase } from '../../../src/database';
 import type { Prisma } from '../../../src/generated/prisma/client';
+import type { MessageMatchFilter } from '../../../src/models/messageFts/dto';
 import { MessageFtsNotFoundError, MessageFtsValidationError } from '../../../src/models/messageFts/errors';
 import {
   countMessageMatches,
@@ -45,6 +46,20 @@ describe('messageFts service', () => {
     await expect(database.run((db: Prisma.TransactionClient) => searchMessageIds(db, { ...input, channelIds: [''] }))).rejects.toThrow(
       MessageFtsValidationError,
     );
+  });
+
+  test('searchMessageIds passes the filters on and validates them', async () => {
+    const search = (filter: MessageMatchFilter): Promise<string[]> =>
+      database.run((db: Prisma.TransactionClient) =>
+        searchMessageIds(db, { match: 'lighthouse', guildId: '100', channelIds: ['200'], limit: 5, ...filter }),
+      );
+    expect(await search({ authorIds: ['300'], afterId: '1', beforeId: '1234567890123456790' })).toHaveLength(1);
+    expect(await search({ authorIds: ['301'] })).toEqual([]);
+    expect(await search({ afterId: '1234567890123456789' })).toEqual([]);
+    expect(await search({ beforeId: '1234567890123456789' })).toEqual([]);
+    for (const bad of [{ authorIds: [''] }, { afterId: 'x' }, { beforeId: '-1' }]) {
+      await expect(search(bad)).rejects.toThrow(MessageFtsValidationError);
+    }
   });
 
   test('countMessageMatches counts and validates the cap', async () => {

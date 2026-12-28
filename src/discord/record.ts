@@ -65,21 +65,15 @@ export function addressesBot(message: ReadableMessage, botId: string): boolean {
 }
 
 /**
- * The text of a message addressed to the bot, without the bot's own mention and with other mentions named.
+ * The text of a message addressed to the bot, as typed but for the bot's own mention. Everybody else it mentions stays
+ * an id in it: the names people give themselves are no words of whoever wrote the message.
  *
  * @param message The message.
  * @param botId The bot's user id.
  * @returns The question.
  */
-export function questionText(message: ReadableMessage, botId: string): string {
-  return message.content
-    .replace(new RegExp(`<@!?${botId}>`, 'g'), '')
-    .replace(/<@!?(\d+)>/g, (mention: string, id: string): string => {
-      const user = message.mentions.users.find((u: MentionedUser): boolean => u.id === id);
-      if (!user) return mention;
-      return `@${'user' in user ? displayName(user.user) : displayName(user)}`;
-    })
-    .trim();
+export function questionText({ content }: Pick<ReadableMessage, 'content'>, botId: string): string {
+  return content.replace(new RegExp(`<@!?${botId}>`, 'g'), '').trim();
 }
 
 /**

@@ -1,5 +1,5 @@
 import { ChannelType, PermissionFlagsBits, type UsingClient } from 'seyfert';
-import type { AccessList } from '../access';
+import type { AccessAudience, AccessList } from '../access';
 import {
   isMissing,
   keepAllPrivate,
@@ -77,7 +77,7 @@ interface Hook {
 
 /**
  * One Discord channel per Malachite agent the bot started: the agent's replies are posted there through a webhook
- * under its name, and what the owner or an admin writes there goes to the agent. A webhook cannot read, so it is the
+ * under its name, and what someone writes there who may give agents work goes to the agent. A webhook cannot read, so it is the
  * bot that reads the channel. Nothing here ever deletes a channel or a webhook.
  */
 export class AgentChannels {
@@ -123,7 +123,7 @@ export class AgentChannels {
     return this.inTurn(async (): Promise<SyncReport> => {
       const report: SyncReport = { channels: [], gone: team.gone, leftOut: [], outdated: [] };
       if (!team.agents.length) return report;
-      const server = await viewServer(this.options.client, guildId, this.options.access.holders('admin'));
+      const server = await viewServer(this.options.client, guildId, this.audience(guildId));
       requirePermissions(server.held, NEEDED);
 
       const stored = (await this.options.store.all()).filter((row: AgentChannel): boolean => row.guildId === guildId);
@@ -162,21 +162,22 @@ export class AgentChannels {
   }
 
   /**
-   * Puts the permissions of every agent channel right, after the list of admins changed or while the bot was down.
-   * Changing them takes Manage Roles, which the bot is not asked to have.
+   * Puts the permissions of every agent channel right, for what changed on the list, also while the bot was down.
+   * Changing them takes Manage Roles, which a host may have kept from the bot.
    *
    * @returns The channels that are not as they should be and stay so.
    */
   async secure(): Promise<string[]> {
     return this.inTurn(async (): Promise<string[]> => {
-      const { client, store, access } = this.options;
-      return keepAllPrivate(client, await store.all(), access.holders('admin'), BOT_ALSO);
+      const { client, store } = this.options;
+      const allowedIn = (guildId: string): AccessAudience => this.audience(guildId);
+      return keepAllPrivate(client, await store.all(), allowedIn, BOT_ALSO);
     });
   }
 
   /**
-   * Posts what agents have said since the last look. A channel that somebody outside the owner and admins can see
-   * gets nothing until that is put right.
+   * Posts what agents have said since the last look. A channel that somebody can see whom it is not for gets nothing
+   * until that is put right.
    *
    * @returns Once everything new is posted. A channel that fails is logged and tried again at the next look.
    */
@@ -203,7 +204,7 @@ export class AgentChannels {
   /**
    * Sends an agent what somebody wrote in its channel.
    *
-   * @param userId Who wrote it; the owner or an admin.
+   * @param userId Who wrote it; someone who may give agents work.
    * @param channelId The agent's channel.
    * @param agent The agent.
    * @param text What they wrote.
@@ -286,7 +287,7 @@ export class AgentChannels {
         this.problem(
           row.channelId,
           `Holding the replies of ${row.agentName}:`,
-          new Refusal(`Others than the owner and admins can see channel ${row.channelId}.`),
+          new Refusal(`People who may not see what agents do can see channel ${row.channelId}.`),
         );
         return;
       }
@@ -375,11 +376,16 @@ export class AgentChannels {
     return { id, type: ChannelType.GuildText, name: agent, parentId: category, overwrites };
   }
 
-  /** Says whether somebody outside the owner and admins can see an agent's channel, as Discord has it now. */
+  /** Whom the channels are for: those who may see what agents do. */
+  private audience(guildId: string): AccessAudience {
+    return this.options.access.audience(guildId, 'status');
+  }
+
+  /** Says whether somebody else than those it is for can see an agent's channel, as Discord has it now. */
   private async isExposed({ guildId, channelId }: AgentChannel): Promise<boolean> {
-    const { client, access } = this.options;
+    const { client } = this.options;
     const { overwrites } = seenChannel(await client.proxy.channels(channelId).get());
-    return openToOthers(overwrites, { guildId, botId: client.botId, viewers: access.holders('admin') });
+    return openToOthers(overwrites, { guildId, botId: client.botId, ...this.audience(guildId) });
   }
 
   /** Logs a problem, unless it is the one logged last for the same thing. */

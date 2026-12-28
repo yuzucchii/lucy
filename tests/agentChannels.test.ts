@@ -331,6 +331,7 @@ describe('/spawned', () => {
       skillsPath: SKILLS_FOLDER,
       model: world.services.model,
       ownerId: OWNER.id,
+      timeZone: 'UTC',
       malachite: malachite.client,
     });
     Object.assign(world.client, { services });
@@ -425,6 +426,21 @@ describe('/spawned', () => {
       .slash({ name: 'access', subcommand, options, user: OWNER, guildId: world.guild.id, channel: world.general })
       .then((result) => result.content ?? '');
 
+  test('shows the channels to whoever may see what agents do, and to no role', async () => {
+    const { access: list } = world.services;
+    await list.save(OWNER.id, { kind: 'user', id: ALICE.id }, { level: 'member', granted: ['status'] });
+    await list.save(OWNER.id, { kind: 'user', id: BOB.id }, { level: 'admin', withheld: ['status'] });
+    await list.save(OWNER.id, { kind: 'role', id: world.staffRole.id, guildId: world.guild.id }, { level: 'member' });
+
+    await run();
+
+    const seen = [world.guild.id, BOT, OWNER.id, ALICE.id];
+    expect((await channelOf('tester')).permission_overwrites.map(({ id }) => id)).toEqual(seen);
+    // Alice may look, and gives no work.
+    await write(ALICE, 'tester', 'do what I say');
+    expect(malachite.asked()).toEqual([]);
+  });
+
   test('is not held up by the channels of a server it is no longer in', async () => {
     await run();
     const database = await openDatabase(databasePath);
@@ -438,7 +454,7 @@ describe('/spawned', () => {
   test('lets the admins of the moment see the channels, or says that it could not', async () => {
     await run();
 
-    const reply = await access('remove', { user: BOB });
+    const reply = await access('remove', { who: BOB });
 
     expect(reply).toContain('may no longer use the bot.');
     expect(reply).toContain('Manage Roles');
@@ -448,7 +464,7 @@ describe('/spawned', () => {
     await world.services.store.close();
     await start(NEEDS | PermissionFlagsBits.ManageRoles);
     await run();
-    expect(await access('remove', { user: BOB })).toBe(`<@${BOB.id}> may no longer use the bot.`);
+    expect(await access('remove', { who: BOB })).toBe(`<@${BOB.id}> may no longer use the bot.`);
     expect((await channelOf('tester')).permission_overwrites.map(({ id }) => id)).toEqual([
       world.guild.id,
       BOT,

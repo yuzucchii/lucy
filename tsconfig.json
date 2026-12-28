@@ -3,7 +3,7 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "target": "ES2024",
-    "lib": ["ES2024", "ES2025.RegExp"],
+    "lib": ["ES2024", "ES2025.RegExp", "ESNext.Temporal"],
     "types": ["node"],
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,

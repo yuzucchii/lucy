@@ -2,13 +2,18 @@ import type { ApiUser, DispatchResult } from '@slipher/testing';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { abilityRules } from '../src/context/buildContext';
+import { hasProgram } from '../src/hasProgram';
 import type { ToolArguments } from '../src/malachite/client';
 import { visible } from '../src/malachite/commandLine';
-import { readShellArguments, Shell, type ShellOptions } from '../src/malachite/shell';
+import { readShellArguments, Shell, shellDefinition, shellFor, type ShellOptions } from '../src/malachite/shell';
 import type { CompletionOptions, ToolDefinition } from '../src/llm/gateway';
 import { ALICE, BOB, OWNER, setup, type TestWorld } from './fakeDiscord';
 import { type FakeMalachite, fakeMalachite, readCard } from './fakeMalachite';
+
+// The real one, but it can be told that a program is missing.
+vi.mock('../src/hasProgram', { spy: true });
 
 /** The bot's secrets, under the names it reads them from, and one more that no name gives away. */
 const SECRETS = {
@@ -42,6 +47,19 @@ const running = (pid: number): boolean => {
     return false;
   }
 };
+
+/** The names of the tools that went with a request to the model. */
+const offered = (options: CompletionOptions | undefined): string[] =>
+  (options?.tools ?? []).map((tool: ToolDefinition): string => tool.name);
+
+/** Presses a button under a message of the bot in the channel that everybody sees. */
+const pressIn = (world: TestWorld, user: ApiUser, customId: string): Promise<DispatchResult> =>
+  world.bot.clickButton(customId, {
+    user,
+    guildId: world.guild.id,
+    channel: world.general,
+    allowSyntheticSource: true,
+  });
 
 describe("the bot's shell", () => {
   test('finds `mlc` where it is said to be, and node, npm and git', async () => {
@@ -130,6 +148,17 @@ describe("the bot's shell", () => {
     await vi.waitFor(() => expect(running(Number(result.text.split('\n')[0]))).toBe(false));
   });
 
+  test.each(['ESRCH', 'EPERM'])('gives the result when nothing is left to stop, which the system calls %s', async (code) => {
+    const { shell } = shellOf();
+    const kill = vi.spyOn(process, 'kill').mockImplementation((): never => {
+      throw Object.assign(new Error(`kill ${code}`), { code });
+    });
+    onTestFinished((): void => kill.mockRestore());
+
+    await expect(shell.run('echo done')).resolves.toEqual({ text: 'done', isError: false });
+    expect(kill).toHaveBeenCalled();
+  });
+
   test('takes one command line and nothing else', () => {
     expect(readShellArguments({ command: 'ls' })).toBe('ls');
     const wrong: ToolArguments[] = [{}, { command: '  ' }, { command: 'a\0b' }, { command: 'ls', cwd: '/' }, { command: 1 }];
@@ -161,15 +190,7 @@ describe('the shell in Discord', () => {
     await world.services.store.close();
   });
 
-  const offered = (options: CompletionOptions | undefined): string[] =>
-    (options?.tools ?? []).map((tool: ToolDefinition): string => tool.name);
-  const press = (user: ApiUser, customId: string): Promise<DispatchResult> =>
-    world.bot.clickButton(customId, {
-      user,
-      guildId: world.guild.id,
-      channel: world.general,
-      allowSyntheticSource: true,
-    });
+  const press = (user: ApiUser, customId: string): Promise<DispatchResult> => pressIn(world, user, customId);
   const ask = (author: ApiUser, command: string): Promise<string> => {
     world.model.state.turns = [[{ name: 'bash', args: { command } }]];
     return world.post('run it', { author, mention: true });
@@ -191,7 +212,7 @@ describe('the shell in Discord', () => {
       '`bash` ran.\n> $ mlc agent status\n> echo done\n> stand-in mlc agent status\n> done',
     );
     // The model is told what came of it.
-    expect(result.followups.at(-1)?.content).toContain('stand-in mlc agent status');
+    expect(world.shown(world.general.id).at(-1)?.content).toContain('stand-in mlc agent status');
     // It is the bot's shell that ran: nothing of the kind went to Malachite.
     expect(malachite.calls()).toEqual([]);
   });
@@ -202,7 +223,7 @@ describe('the shell in Discord', () => {
     expect(world.sent().at(-1)?.content).toContain('There is no tool called `bash`');
 
     await ask(ALICE, 'id');
-    expect(world.model.requests.at(-1)?.options?.tools).toBeUndefined();
+    expect(world.malachiteTools()).toEqual([]);
 
     const call = { tool: 'bash', args: { command: 'id' } };
     for (const user of [ALICE, BOB]) expect(world.services.gate.judge(user.id, call).kind).toBe('refused');
@@ -214,8 +235,94 @@ describe('the shell in Discord', () => {
 
     const [first] = world.model.requests;
     expect(offered(first?.options)).toEqual(expect.arrayContaining(['bash', 'list_channels']));
+    // The guide says which of them is for what.
+    const guide = world.services.skills.find(({ name }) => name === 'owner-basics')?.text ?? expect.fail('no guide');
+    expect(guide).toMatch(/`list_channels`[^]*`bash`/);
+    expect(first?.messages[0]?.content).toContain(guide);
+  });
+});
+
+describe('what the model is told of the shell', () => {
+  test.each([
+    [{ cli: true, malachite: true }, '`mlc`, `node`, `npm` and `git` are on the PATH', 'use `list_channels` or the `mlc` tool:'],
+    [{ cli: true, malachite: false }, '`mlc`, `node`, `npm` and `git` are on the PATH', 'use the `mlc` tool:'],
+    [{ cli: false, malachite: true }, '. `node`, `npm` and `git` are on the PATH', 'use `list_channels`:'],
+  ])('names the ways to Malachite that there are: %o', (neighbours, programs, lookups) => {
+    const { description } = shellDefinition(neighbours);
+
+    expect(description).toContain(programs);
+    expect(description).toContain(lookups);
+  });
+
+  test('is nothing of Malachite when there is none', () => {
+    const { description } = shellDefinition({ cli: false, malachite: false });
+
+    expect(description).toContain('`node`, `npm` and `git` are on the PATH');
+    expect(description).not.toMatch(/mlc|agents|channels/);
+  });
+});
+
+describe('a bot on a computer', () => {
+  const options: ShellOptions = { env: { PATH: '/usr/bin:/bin' }, profilePath: 'bash_profile' };
+
+  test('has a shell when there is bash', () => {
+    expect(shellFor(options)).toBeInstanceOf(Shell);
+  });
+
+  test('has none when there is no bash, so that nobody is offered what cannot run', () => {
+    vi.mocked(hasProgram).mockReturnValueOnce(false);
+
+    expect(shellFor(options)).toBeUndefined();
+    expect(hasProgram).toHaveBeenLastCalledWith('/bin/bash', options.env);
+  });
+});
+
+describe('the shell of a bot without Malachite', () => {
+  let world: TestWorld;
+
+  beforeEach(async () => {
+    world = await setup({
+      shell: shellOf({ mlcPath: undefined }).shell,
+      allowed: [
+        [ALICE, 'member'],
+        [BOB, 'admin'],
+      ],
+    });
+  });
+  afterEach(() => world.close());
+
+  test('does what the owner asks for, after Run, and the model knows that this is all there is', async () => {
+    world.model.state.turns = [[{ name: 'bash', args: { command: 'echo half full' } }]];
+
+    await world.post('how full is the disk?', { author: OWNER, mention: true });
+
+    const [first] = world.model.requests;
     const system = first?.messages[0]?.content;
-    expect(system).toContain('What the agents are doing: `list_channels`');
-    expect(system).toContain('Never for what a tool above does');
+    expect(world.malachiteTools(first)).toEqual(['bash']);
+    const shell = first?.options?.tools?.find(({ name }: ToolDefinition): boolean => name === 'bash');
+    expect(shell?.description).toBe(shellDefinition({ cli: false, malachite: false }).description);
+    expect(system).toContain(abilityRules('shell'));
+    expect(system).toContain('### The shell');
+    expect(system).not.toContain('### Which tool for what');
+    const card = readCard(world.sent().at(-1));
+    expect(card.content).toContain('echo half full');
+
+    const result = await pressIn(world, OWNER, card.confirm);
+
+    expect(result.edits.at(-1)?.content).toContain('`bash` ran.\n> $ echo half full\n> half full');
+  });
+
+  test('is not there for a quick answer, and for nobody but the owner', async () => {
+    await world.as(OWNER).run('ask', { question: 'how full is the disk?', quick: true });
+    await world.post('how full is the disk?', { author: BOB, mention: true });
+    await world.post('how full is the disk?', { author: ALICE, mention: true });
+
+    const told = world.model.requests.map(({ messages }) => messages[0]?.content);
+    expect(world.model.requests.flatMap(({ options }) => offered(options))).not.toContain('bash');
+    expect(told).toEqual([
+      expect.stringContaining(abilityRules('not-set-up')),
+      expect.stringContaining(abilityRules('not-set-up')),
+      expect.stringContaining(abilityRules('chat-only')),
+    ]);
   });
 });

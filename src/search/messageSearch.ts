@@ -19,6 +19,12 @@ export interface SearchRequest {
   query: string;
   /** The most hits to give back. */
   limit: number;
+  /** Only messages of these people and bots; left out: of anybody. */
+  authorIds?: readonly string[];
+  /** Only messages newer than this id, which need not be one of a stored message. */
+  afterId?: string;
+  /** Only messages older than this id. */
+  beforeId?: string;
   /** Messages that are not to be found, such as the question itself. */
   excludeIds?: readonly string[];
 }
@@ -80,28 +86,39 @@ async function searchIn(db: Prisma.TransactionClient, request: SearchRequest): P
 
   const scoped = await scopedMatch(db, request.guildId, request.channelIds);
   const candidates = new Set<string>();
-  const collect = async (words: string, limit: number): Promise<void> => {
-    const ids = await searchMessageIds(db, {
+  const match = async (words: string, limit: number): Promise<string[]> =>
+    searchMessageIds(db, {
       match: scoped(words),
       guildId: request.guildId,
       channelIds: request.channelIds,
+      authorIds: request.authorIds,
+      afterId: request.afterId,
+      beforeId: request.beforeId,
       limit,
     });
-    for (const id of ids) candidates.add(id);
+  const collect = async (words: string, limit: number): Promise<void> => {
+    for (const id of await match(words, limit)) candidates.add(id);
   };
 
   for (const phrase of quoted) await collect(`"${phrase.join(' ')}"`, COMBINED_CANDIDATES);
   // Rarest first: they say the most about which message is meant.
   const groups = terms.map((term: Term): string => `(${anyOf(term.variants.keys())})`);
-  if (groups.length > 1) await collect(groups.join(' AND '), COMBINED_CANDIDATES);
-  if (groups.length > 2) {
-    for (let i = 0; i < groups.length; i++) {
-      for (let j = i + 1; j < groups.length; j++) {
-        await collect(`${groups[i]} AND ${groups[j]}`, COMBINED_CANDIDATES / 2);
+  const isNarrowed = (request.authorIds ?? request.afterId ?? request.beforeId) !== undefined;
+  // A person or a stretch of time leaves few messages as a rule. One query then finds all that hold any of the words.
+  const few = isNarrowed && groups.length > 1 ? await match(groups.join(' OR '), SINGLE_TERM_CANDIDATES) : undefined;
+  if (few && few.length < SINGLE_TERM_CANDIDATES) {
+    for (const id of few) candidates.add(id);
+  } else {
+    if (groups.length > 1) await collect(groups.join(' AND '), COMBINED_CANDIDATES);
+    if (groups.length > 2) {
+      for (let i = 0; i < groups.length; i++) {
+        for (let j = i + 1; j < groups.length; j++) {
+          await collect(`${groups[i]} AND ${groups[j]}`, COMBINED_CANDIDATES / 2);
+        }
       }
     }
+    for (const group of groups) await collect(group, SINGLE_TERM_CANDIDATES);
   }
-  for (const group of groups) await collect(group, SINGLE_TERM_CANDIDATES);
 
   for (const id of request.excludeIds ?? []) candidates.delete(id);
   if (!candidates.size) return [];

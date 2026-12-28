@@ -1,7 +1,20 @@
 {
-  "name": "seyfert-chatbot",
+  "name": "lucy-bot",
+  "version": "2.0.0",
+  "description": "A private, self-hosted Discord bot that answers from your server's own chat history, for the people you allow.",
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "chatbot",
+    "ai",
+    "self-hosted",
+    "chat-history",
+    "full-text-search",
+    "seyfert",
+    "sqlite",
+    "typescript"
+  ],
   "private": true,
-  "version": "1.0.0",
   "type": "commonjs",
   "engines": {
     "node": ">=26"
@@ -10,6 +23,7 @@
     "generate": "prisma generate",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run generate && tsc -p tsconfig.json",
     "start": "npm run build && node --env-file-if-exists=.env dist/main.js",
+    "setup": "npm run build && node dist/scripts/setup.js",
     "check": "npm run generate && tsc -p tsconfig.check.json && oxlint --type-aware --deny-warnings",
     "test": "npm run generate && vitest run",
     "seed": "npm run build && node --env-file-if-exists=.env dist/scripts/seed.js",

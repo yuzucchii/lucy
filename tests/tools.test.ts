@@ -1,7 +1,7 @@
 import type { ApiUser, DispatchResult } from '@slipher/testing';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { z } from 'zod';
 import { LIMITS } from '../src/config';
+import { abilityRules } from '../src/context/buildContext';
 import { estimateTokens } from '../src/context/tokens';
 import { callCard } from '../src/discord/confirmCard';
 import {
@@ -22,7 +22,7 @@ import {
   type ToolLoopLimits,
 } from '../src/malachite/toolLoop';
 import { isReadOnly } from '../src/malachite/toolPolicy';
-import { ALICE, BOB, OWNER, setup, type Source, type TestWorld } from './fakeDiscord';
+import { ALICE, BOB, OWNER, setup, type ShownMessage, type Source, type TestWorld } from './fakeDiscord';
 import { type FakeEntry, type FakeMalachite, fakeMalachite, readCard } from './fakeMalachite';
 
 const POST = { channel: 'general', text: 'Ship it.' };
@@ -58,6 +58,8 @@ describe('the model using Malachite for the owner', () => {
   const ask = (content: string, author: ApiUser = OWNER): Promise<string> =>
     world.post(content, { author, mention: true });
   const last = (): string => world.sent().at(-1)?.content ?? '';
+  /** The latest message of the bot in the channel as it stands now, answers to buttons included. */
+  const standing = (): ShownMessage => world.shown(world.general.id).at(-1) ?? expect.fail('The bot said nothing.');
   const called = (): (string | undefined)[] => malachite.calls().map((entry: FakeEntry) => entry.call);
 
   test('answers "what are the agents doing" from the result of a status tool', async () => {
@@ -70,10 +72,10 @@ describe('the model using Malachite for the owner', () => {
     expect(world.sent().at(-1)?.components ?? []).toEqual([]);
     const [first, second] = world.model.requests;
     const system = first?.messages[0]?.content;
-    expect(system).toContain('you have Malachite tools');
-    expect(system).not.toContain('cannot look at or start');
+    expect(system).toContain(abilityRules('tools'));
+    expect(system).not.toContain(abilityRules('chat-only'));
     // Every tool the server lists, except the permission prompt of another program.
-    expect(offered(first?.options).sort()).toEqual([
+    expect(world.malachiteTools(first).sort()).toEqual([
       'ask_child',
       'list_channels',
       'list_children',
@@ -117,7 +119,7 @@ describe('the model using Malachite for the owner', () => {
     expect(called()).toEqual([]);
   });
 
-  test('gives anyone else no tools and does not even connect', async () => {
+  test('gives anyone else no tool of Malachite and does not even connect', async () => {
     world.model.state.turns = [[{ name: 'list_channels' }]];
 
     for (const user of [ALICE, BOB]) {
@@ -127,8 +129,8 @@ describe('the model using Malachite for the owner', () => {
 
     expect(malachite.entries()).toEqual([]);
     for (const request of world.model.requests) {
-      expect(request.options?.tools).toBeUndefined();
-      expect(request.messages[0]?.content).toContain('cannot look at or start Malachite agents');
+      expect(world.malachiteTools(request)).toEqual([]);
+      expect(request.messages[0]?.content).toContain(abilityRules('chat-only'));
     }
   });
 
@@ -152,7 +154,7 @@ describe('the model using Malachite for the owner', () => {
     expect(result.edits.at(-1)?.content).toContain('`post_message` ran.');
     expect(result.edits.at(-1)?.components).toEqual([]);
     // The model is told what came of it and goes on.
-    expect(result.followups.at(-1)?.content).toContain('Posted.');
+    expect(standing().content).toContain('Posted.');
 
     const again = await press(OWNER, card.confirm);
     expect(again.followups[0]?.content).toContain('already used');
@@ -219,14 +221,13 @@ describe('the model using Malachite for the owner', () => {
     await ask('do it all');
     expect(called()).toEqual(['list_channels']);
 
-    const first = await press(OWNER, readCard(world.sent().at(-1)).confirm);
+    await press(OWNER, readCard(world.sent().at(-1)).confirm);
     expect(called()).toEqual(['list_channels', 'post_message']);
-    const second = readCard(z.object({ body: z.unknown() }).parse({ body: first.followups.at(-1) }).body);
-    expect(second.content).toContain('Tool: `notes__wipe`');
+    expect(standing().content).toContain('Tool: `notes__wipe`');
 
-    const done = await press(OWNER, second.confirm);
+    await world.as(OWNER).press('Run', { messageId: standing().id });
     expect(called()).toEqual(['list_channels', 'post_message', 'notes__wipe', 'list_children']);
-    expect(done.followups.at(-1)?.content).toContain('You have not spawned any agents.');
+    expect(standing().content).toContain('You have not spawned any agents.');
   });
 
   test('cuts a long result to what a card can hold', async () => {
@@ -245,11 +246,11 @@ describe('the model using Malachite for the owner', () => {
 
     const asked = await world.bot.slash({ name: 'ask', options: { question: 'post', private: true }, ...from(OWNER) });
     expect(asked.ephemeral).toBe(true);
-    const card = readCard(asked.messages.at(-1));
-    const result = await press(OWNER, card.confirm);
+    expect(readCard(asked.messages.at(-1)).content).toContain('Tool: `post_message`');
+    await world.as(OWNER).press('Run');
 
-    expect(world.sent()).toEqual([]);
-    expect(result.followups.at(-1)?.content).toContain('Posted.');
+    expect(world.shown(world.general.id)).toEqual([]);
+    expect(world.as(OWNER).sees().at(-1)?.content).toContain('Posted.');
   });
 
   test('remembers an agent the model started, for /agents', async () => {
@@ -278,12 +279,12 @@ describe('the model using Malachite for the owner', () => {
 
     await ask('post it');
     const card = readCard(world.sent().at(-1));
-    const result = await press(OWNER, card.confirm);
+    await press(OWNER, card.confirm);
 
-    const told = result.followups.at(-1)?.content ?? '';
-    expect(told).toContain('could not finish its answer (HTTP 429)');
+    const told = standing().content;
+    expect(told).toContain('too busy or out of reach right now. So the rest of my answer is missing');
     expect(told).toContain('`` post_message `` ran');
-    expect(told).not.toContain('could not answer that');
+    expect(told).not.toContain('try again');
     await press(OWNER, card.confirm);
     expect(called()).toEqual(['post_message']);
   });
@@ -294,7 +295,8 @@ describe('the model using Malachite for the owner', () => {
 
     await ask('look around');
 
-    expect(called()).toEqual(['list_channels', 'list_children']);
+    // They run at the same time, so either may reach Malachite first. The answer has them in the order of the calls.
+    expect(called().sort()).toEqual(['list_channels', 'list_children']);
     expect(last()).toContain('`` list_channels `` ran\n- `` list_children `` ran');
   });
 
@@ -305,7 +307,7 @@ describe('the model using Malachite for the owner', () => {
     await ask('look around');
 
     expect(called()).toEqual([]);
-    expect(last()).toContain('could not answer that (HTTP 429)');
+    expect(last()).toContain('too busy or out of reach');
   });
 
   test('stops after a bounded number of steps', async () => {
@@ -321,20 +323,20 @@ describe('the model using Malachite for the owner', () => {
 
 describe('when Malachite is not there', () => {
   test.each([
-    ['not set up', undefined, 'Malachite is not set up'],
+    ['not set up', undefined, 'not-set-up'],
     [
       'out of reach',
       new Malachite({ command: '/nowhere/private/mlc', agentId: 'ag_secret' }),
-      'cannot be reached right now',
+      'unreachable',
     ],
-  ])('%s: the owner still gets an answer, and the model knows why it has no tools', async (_, client, told) => {
+  ] as const)('%s: the owner still gets an answer, and the model knows why it has no tools', async (_, client, told) => {
     const world = await setup({ malachite: client });
 
     await world.post('what are the agents doing?', { author: OWNER, mention: true });
 
     expect(world.sent().at(-1)?.content).toBeTruthy();
-    expect(world.model.requests[0]?.options?.tools).toBeUndefined();
-    expect(world.model.prompts[0]).toContain(told);
+    expect(world.malachiteTools(world.model.requests[0])).toEqual([]);
+    expect(world.model.prompts[0]).toContain(abilityRules(told));
     expect(world.model.prompts[0]).not.toMatch(/nowhere|ag_secret/);
     await world.bot.close();
     await world.services.store.close();

@@ -1,13 +1,21 @@
-import type { Prisma } from '../../generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 import { toChannel } from '../channel/mapper';
 import { toDeletedMessage } from '../deletedMessage/mapper';
 import { toMessageFts } from '../messageFts/mapper';
 import { toMessageFtsDocsize } from '../messageFtsDocsize/mapper';
-import type { Message, MessageWithChannel, MessageWithDeletion, MessageWithDocsize, MessageWithFts } from './domain';
+import type {
+  Message,
+  MessageAuthorName,
+  MessageWithChannel,
+  MessageWithDeletion,
+  MessageWithDocsize,
+  MessageWithFts,
+} from './domain';
+import type { ListMessagesInput } from './dto';
 import { MessageDataError } from './errors';
 import { toMessage } from './mapper';
 import { toMessagePrisma } from './reverseMapper';
-import { messageIdRowSchema, messageRowSchema } from './schema';
+import { messageAuthorNameRowSchema, messageIdRowSchema, messageRowSchema } from './schema';
 
 /** Validates one raw row and maps it. */
 function fromRow(row: unknown): Message {
@@ -27,6 +35,14 @@ function idFromRow(row: unknown): string {
   const parsed = messageIdRowSchema.safeParse(row);
   if (!parsed.success) throw new MessageDataError(parsed.error);
   return parsed.data.id;
+}
+
+/** Validates one raw row that holds a name of an author. */
+function authorNameFromRow(row: unknown): MessageAuthorName {
+  const parsed = messageAuthorNameRowSchema.safeParse(row);
+  if (!parsed.success) throw new MessageDataError(parsed.error);
+  const { author_id: authorId, author_name: authorName, latest_id: latestId } = parsed.data;
+  return { authorId, authorName, latestId };
 }
 
 /** The row of a message as it can be written in JSON, which has no bigint. */
@@ -85,6 +101,106 @@ export async function findRecentMessagesByChannel(
 ): Promise<Message[]> {
   const rows = await db.messages.findMany({ where: { channel_id: channelId }, orderBy: { id: 'desc' }, take: limit });
   return rows.reverse().map(toMessage);
+}
+
+/**
+ * Reads the messages of a channel around one of its messages.
+ *
+ * @param db The connection.
+ * @param message The message in the middle.
+ * @param before The most earlier messages to read.
+ * @param after The most later messages to read.
+ * @returns The messages and the one in the middle, oldest first.
+ */
+export async function findMessagesAround(
+  db: Prisma.TransactionClient,
+  message: Message,
+  before: number,
+  after: number,
+): Promise<Message[]> {
+  const id = BigInt(message.id);
+  const channel_id = message.channelId;
+  const earlier = await db.messages.findMany({
+    where: { channel_id, id: { lt: id } },
+    orderBy: { id: 'desc' },
+    take: before,
+  });
+  const later = await db.messages.findMany({
+    where: { channel_id, id: { gt: id } },
+    orderBy: { id: 'asc' },
+    take: after,
+  });
+  return [...earlier.reverse().map(toMessage), message, ...later.map(toMessage)];
+}
+
+/**
+ * Reads the latest messages of some channels that fit a filter, or the earliest.
+ *
+ * @param db The connection.
+ * @param filter The channels, what else has to fit, and the most messages to read.
+ * @returns The messages, oldest first.
+ */
+export async function findLatestMessages(db: Prisma.TransactionClient, filter: ListMessagesInput): Promise<Message[]> {
+  const { channelIds, authorIds, afterId, beforeId, excludeIds, earliest = false, limit } = filter;
+  const byAuthor =
+    authorIds === undefined
+      ? Prisma.empty
+      : Prisma.sql`AND author_id IN (SELECT value FROM json_each(${JSON.stringify(authorIds)}))`;
+  const newer = afterId === undefined ? Prisma.empty : Prisma.sql`AND id > CAST(${afterId} AS INTEGER)`;
+  const older = beforeId === undefined ? Prisma.empty : Prisma.sql`AND id < CAST(${beforeId} AS INTEGER)`;
+  const others =
+    excludeIds === undefined
+      ? Prisma.empty
+      : Prisma.sql`AND id NOT IN (SELECT CAST(value AS INTEGER) FROM json_each(${JSON.stringify(excludeIds)}))`;
+  // `messages.id` orders by the number; a bare `id` would be the text that is selected.
+  const order = earliest ? Prisma.sql`messages.id ASC` : Prisma.sql`messages.id DESC`;
+  const rows: unknown[] = await db.$queryRaw`
+    SELECT CAST(id AS TEXT) AS id FROM messages
+    WHERE channel_id IN (SELECT value FROM json_each(${JSON.stringify(channelIds)})) ${byAuthor} ${newer} ${older}
+      ${others}
+    ORDER BY ${order} LIMIT ${limit}`;
+  return findMessagesByIds(db, rows.map(idFromRow));
+}
+
+/**
+ * Lists those who wrote in some channels, by each name they had there.
+ *
+ * @param db The connection.
+ * @param channelIds The channels.
+ * @returns The names, the one that was used last first.
+ */
+export async function findMessageAuthorNames(
+  db: Prisma.TransactionClient,
+  channelIds: readonly string[],
+): Promise<MessageAuthorName[]> {
+  // All messages are read in the order in which they lie: following an index to each takes three times as long.
+  const rows: unknown[] = await db.$queryRaw`
+    SELECT author_id, author_name, CAST(max(id) AS TEXT) AS latest_id FROM messages NOT INDEXED
+    WHERE channel_id IN (SELECT value FROM json_each(${JSON.stringify(channelIds)}))
+    GROUP BY author_id, author_name ORDER BY max(id) DESC`;
+  return rows.map(authorNameFromRow);
+}
+
+/**
+ * Lists the first messages someone wrote, in whatever server.
+ *
+ * @param db The connection.
+ * @param authorId Who wrote them.
+ * @param limit The most messages to list.
+ * @returns Their ids, ascending.
+ */
+export async function findMessageIdsByAuthor(
+  db: Prisma.TransactionClient,
+  authorId: string,
+  limit: number,
+): Promise<string[]> {
+  const rows = await db.messages.findMany({
+    where: { author_id: authorId },
+    orderBy: { id: 'asc' },
+    take: limit,
+    select: { id: true },
+  });
+  return rows.map(({ id }: { id: bigint }): string => id.toString());
 }
 
 /**
@@ -148,6 +264,22 @@ export async function deleteMessagesByChannelIds(
  */
 export async function countMessages(db: Prisma.TransactionClient): Promise<number> {
   return db.messages.count();
+}
+
+/**
+ * Counts the messages someone wrote.
+ *
+ * @param db The connection.
+ * @param authorId Who wrote them.
+ * @param guildId The only server to count in; every server when absent.
+ * @returns The number of messages.
+ */
+export async function countMessagesByAuthor(
+  db: Prisma.TransactionClient,
+  authorId: string,
+  guildId?: string,
+): Promise<number> {
+  return db.messages.count({ where: { author_id: authorId, ...(guildId === undefined ? {} : { guild_id: guildId }) } });
 }
 
 /**

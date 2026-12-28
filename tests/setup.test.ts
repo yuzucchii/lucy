@@ -5,9 +5,9 @@ import { join, relative, resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { z } from 'zod';
 import { DEFAULT_MODEL_ID, DEFAULT_REASONING_EFFORT, GATEWAY_BASE_URL } from '../src/config';
-import { inviteUrl } from '../src/discord/invite';
 import { channelPermissions, type PermissionInput } from '../src/discord/permissions';
 import { type Env, readEnv } from '../src/env';
+import { gatewayModel } from '../src/gatewayModel';
 import { type Complete, createGatewayClient, GatewayError } from '../src/llm/gateway';
 
 describe('environment', () => {
@@ -47,8 +47,18 @@ describe('environment', () => {
       soulPath: 'SOUL.md',
       bashProfilePath: 'bash_profile',
       profilesOn: true,
-      mlcPath: 'mlc',
-      model: { id: 'tencent/hy4.1-flash', reasoningEffort: 'none', toolReasoningEffort: 'high' },
+      model: {
+        id: 'tencent/hy4.1-flash',
+        deepId: 'tencent/hy4.1-flash',
+        fallbacks: ['anthropic/claude-haiku-5.5'],
+        reasoningEffort: 'none',
+        toolReasoningEffort: 'high',
+      },
+      dataPolicy: 'no-training',
+      transcribeModelId: 'openai/gpt-transcribe',
+      webSearch: true,
+      statusText: 'Ask me anything · /help',
+      timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     expect(
       readEnv({
@@ -93,6 +103,7 @@ describe('AI gateway client', () => {
       max_tokens: 100,
       reasoning_effort: 'none',
       stream: false,
+      providerOptions: { gateway: { sort: 'tps', caching: 'auto' } },
     });
   });
 
@@ -120,24 +131,46 @@ describe('AI gateway client', () => {
     expect(reply.message).toEqual({ role: 'assistant', content: '', tool_calls: [call], reasoning_details: thought });
   });
 
+  test('asks the way the host set it, and says so in the log when it has to ask in another way', async () => {
+    const bodies: unknown[] = [];
+    const notes: string[] = [];
+    const refuseStreams = async (_url: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      bodies.push(JSON.parse(z.string().parse(init?.body)));
+      return bodies.length === 1
+        ? Response.json({ error: { message: 'no streams here' } }, { status: 400 })
+        : Response.json({ choices: [{ message: { content: 'hi' } }] });
+    };
+    const env = readEnv({
+      DISCORD_API_KEY: 'dummy',
+      AI_GATEWAY_API_KEY: 'dummy-key',
+      MODEL_ID: 'some/model',
+      DEEP_MODEL_ID: 'some/thinker',
+      MODEL_FALLBACKS: 'other/model',
+      MODEL_REASONING_EFFORT: 'low',
+      MODEL_TOOL_REASONING_EFFORT: 'medium',
+      DATA_POLICY: 'no-retention',
+    });
+
+    const model = gatewayModel(env, (line: string): number => notes.push(line), refuseStreams);
+    await model.complete([{ role: 'user', content: 'hello' }], { onText: (): void => {} });
+
+    expect(model.toolReasoningEffort).toBe('medium');
+    expect(model.deepModel).toBe('some/thinker');
+    const asked = {
+      model: 'some/model',
+      reasoning_effort: 'low',
+      providerOptions: { gateway: { models: ['other/model'], disallowPromptTraining: true, zeroDataRetention: true } },
+    };
+    expect(bodies).toMatchObject([asked, asked]);
+    expect(notes).toEqual([expect.stringContaining('no streams here')]);
+  });
+
   test('reports refusals and empty answers', async () => {
     const unpaid = client(Response.json({ error: { message: 'no credit' } }, { status: 402 }))([]);
     await expect(unpaid).rejects.toMatchObject({ status: 402 });
     await expect(unpaid).rejects.toThrow('no credit');
     await expect(client(new Response('<html>', { status: 502 }))([])).rejects.toThrow(GatewayError);
     await expect(client(Response.json({ choices: [{ finish_reason: 'length' }] }))([])).rejects.toThrow('length');
-  });
-});
-
-describe('invite link', () => {
-  test('asks for the bot and its commands with only the permissions it uses', () => {
-    const url = new URL(inviteUrl('123456789'));
-    expect(url.searchParams.get('client_id')).toBe('123456789');
-    expect(url.searchParams.get('scope')).toBe('bot applications.commands');
-    // Manage Channels, View Channel, Send Messages, Read Message History, Manage Webhooks, Send Messages in Threads.
-    expect(url.searchParams.get('permissions')).toBe(
-      String((1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 16n) | (1n << 29n) | (1n << 38n)),
-    );
   });
 });
 

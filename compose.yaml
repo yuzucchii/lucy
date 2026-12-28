@@ -1,0 +1,24 @@
+# Runs the bot in a container. It cannot reach a Malachite on the same machine, but it can reach a Malachite MCP server
+# that MALACHITE_MCP_URL names in .env (see the top of the Dockerfile).
+# Start or update it: docker compose up -d --build. Read its log: docker compose logs -f
+services:
+  bot:
+    build: .
+    env_file: .env
+    # These win over .env, so the same file also works for a bot outside the container.
+    environment:
+      # Both of these need the program mlc, which is not in the image.
+      REPLY_MODE: gateway
+      MALACHITE_AGENT_ID: ''
+      DATABASE_PATH: /app/data/chatbot.db
+      SOUL_PATH: /app/data/SOUL.md
+      BASH_PROFILE_PATH: /app/data/bash_profile
+    volumes:
+      # The history, the profiles and the personality. `docker compose down -v` deletes them.
+      - data:/app/data
+    # A small first process that passes the stop signal on and clears up after commands of the bot's shell.
+    init: true
+    restart: unless-stopped
+
+volumes:
+  data:

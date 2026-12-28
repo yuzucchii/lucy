@@ -3,16 +3,15 @@ import { z } from 'zod';
 import { createGatewayClient, GatewayError, type Complete } from '../src/llm/gateway';
 import { defuseToolTags, readMarkedReply, type WrittenTool } from '../src/llm/textToolCalls';
 import { cliTool } from '../src/malachite/cliTool';
-import { SHELL_DEFINITION } from '../src/malachite/shell';
+import type { DiscoveredTool } from '../src/malachite/client';
+import { shellDefinition } from '../src/malachite/shell';
 import { type FakeCli, fakeCli } from './fakeCli';
 import { ALICE, OWNER, setup, type TestWorld } from './fakeDiscord';
 import { readCard } from './fakeMalachite';
 
-const { name, inputSchema } = cliTool('help');
-const TOOLS: WrittenTool[] = [
-  { name, parameters: inputSchema },
-  { name: SHELL_DEFINITION.name, parameters: SHELL_DEFINITION.inputSchema },
-];
+const TOOLS = [cliTool('help'), shellDefinition({ cli: true, malachite: true })].map(
+  ({ name, inputSchema }: DiscoveredTool): WrittenTool => ({ name, parameters: inputSchema }),
+);
 
 /** One call as the model's checkpoint writes it. */
 const written = (tool: string, key: string, value: string): string =>
@@ -189,13 +188,11 @@ describe('a model that writes its calls as text, in Discord', () => {
 
     await ask('how is the workflow going?');
 
-    expect(fake.runs()).toEqual([
-      ['--help'],
-      ['help', 'workflow', 'status'],
-      ['workflow', '--help'],
-      ['workflow', 'ls'],
-      ['workflow', 'show', 'selene-import'],
-    ]);
+    const runs = fake.runs().map((args): string => args.join(' '));
+    expect(runs.slice(0, 3)).toEqual(['--help', 'help workflow status', 'workflow --help']);
+    // The two written calls come from one reply and only read, so they run at the same time: either may start first.
+    expect(runs.slice(3)).toHaveLength(2);
+    expect(new Set(runs.slice(3))).toEqual(new Set(['workflow ls', 'workflow show selene-import']));
     expect(sent[1]).toContain("unrecognized subcommand 'status'");
     expect(sent[1]).toContain('One workflow');
     expect(sent[2]).toContain('selene-import: waits for your decision');
@@ -242,13 +239,14 @@ describe('a model that writes its calls as text, in Discord', () => {
     expect(fake.commands()).toEqual([['agent', 'mode', 'ag_1', 'full-auto']]);
   });
 
-  test('runs none for someone without tools, and shows none', async () => {
-    await start([SEEN, SEEN, SEEN]);
+  test('runs none for someone without tools of Malachite, and shows none', async () => {
+    await start([SEEN, SEEN, 'I cannot look at that.']);
 
     await ask('list the workflows', ALICE);
 
     expect(fake.runs()).toEqual([]);
-    expect(posted()).toContain('could not answer');
-    expect(posted()).not.toContain('<tool');
+    expect(sent[1]).toContain('There is no tool called `mlc`.');
+    expect(sent[2]).toContain('There is no tool called `mlc`.');
+    expect(posted()).toBe('I cannot look at that.');
   });
 });

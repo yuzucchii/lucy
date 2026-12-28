@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { AccessList } from '../access';
-import type { Reply } from '../discord/reply';
+import type { AccessList, Actor, AuditLog, Deed } from '../access';
+import type { Answer, AnswerHooks } from '../answer';
 import { Refusal } from '../refusal';
 import type { SpawnLog } from '../storage/spawnLog';
 import { adminMayUse, adminVerdict } from './adminPolicy';
@@ -8,10 +8,11 @@ import type { MlcCli } from './cli';
 import type { DiscoveredTool, Malachite, ToolResult } from './client';
 import { classifyCommand, commandNamed, unlistedCommand, type Verdict } from './cliPolicy';
 import { CLI_TOOL, cliTool, readCliArguments } from './cliTool';
-import { formatCommand, splitCommandLine, visible } from './commandLine';
-import { type GitPush, type PreparedPush, PUSH_DEFINITION, PUSH_TOOL, readPushArguments } from './push';
+import { formatCommand, splitCommandLine } from './commandLine';
+import { commandOf } from './commandOf';
+import { type GitPush, type PreparedPush, PUSH_DEFINITION, PUSH_TOOL, pushCommand, readPushArguments } from './push';
 import { type ChildAgent, parseSpawnedName, type RoomMessage } from './replies';
-import { readShellArguments, type Shell, SHELL_DEFINITION, SHELL_TOOL } from './shell';
+import { readShellArguments, type Shell, shellDefinition, SHELL_TOOL } from './shell';
 import type { HeldCall, ProposedCall } from './toolLoop';
 import { isReadOnly } from './toolPolicy';
 
@@ -27,13 +28,10 @@ export interface MalachiteGateOptions {
   shell?: Shell;
   /** Where the names of started agents are kept. */
   log: SpawnLog;
-  /** Who may use the gate, and how far. */
+  /** Who may use the gate, and for what. */
   access: AccessList;
-  /**
-   * The level it takes to start an agent or send one a message. The owner's alone while a Malachite agent answers the
-   * owner, so that nothing anybody else asks for reaches it or runs on its account. Admins and up when absent.
-   */
-  workLevel?: 'admin' | 'owner';
+  /** Where everything is recorded that somebody had done. */
+  audit: Pick<AuditLog, 'record'>;
   /** How long a proposal waits for its confirmation. */
   confirmMs: number;
   /** The clock, in milliseconds; the system's when absent. */
@@ -54,8 +52,11 @@ export interface Team {
   gone: string[];
 }
 
-/** Goes on with what the model was doing, once its held call has run, and gives what to post. */
-export type Resume = (result: ToolResult) => Promise<Reply[]>;
+/**
+ * Goes on with what the model was doing, once its held call has run, and gives what to post. It takes who confirmed, for
+ * what they may read and use by then, and reports to the hooks given here, no longer to those of the question.
+ */
+export type Resume = (result: ToolResult, confirmer: Actor, hooks?: AnswerHooks) => Promise<Answer>;
 
 /** What was confirmed: a task of `/spawn` that started an agent, or a call of the model that ran. */
 export type Confirmed =
@@ -76,21 +77,26 @@ type Proposal =
 /** A proposal as it waits: whose it is, and until when. */
 type Held = Proposal & { userId: string; expiresAt: number };
 
+/** What Malachite calls starting an agent and writing to one. */
+const SPAWN_TOOL = 'spawn_agent';
+const ASK_TOOL = 'ask_child';
 /** How many of the latest agents an overview lists. */
 const LISTED = 10;
 /** The most started agents `/spawned` looks at, far more than a server has room for. */
 const MOST_AGENTS = 500;
 const BAD_ARGUMENTS = `\`${CLI_TOOL}\` takes {"args": [...]}: the arguments as a list of texts.`;
 const BAD_PUSH = `\`${PUSH_TOOL}\` takes {"project": "...", "branch": "..."}: a project name and, if wanted, a branch name.`;
+const NO_CLI = 'This bot has no `mlc` command line. If its computer has Malachite, set MALACHITE_MLC_PATH and restart the bot.';
 const NO_PUSH = 'This bot has no `mlc` command line, so it cannot push.';
 const BAD_SHELL = `\`${SHELL_TOOL}\` takes {"command": "..."}: one command line.`;
 const NO_SHELL = 'This bot has no shell.';
 
 /**
  * The only way from Discord to Malachite. Every method that does something takes the Discord user id of whoever typed
- * or pressed, and checks their level at that moment: the owner may do everything, an admin what
- * {@link adminVerdict} allows, everyone else nothing. What the model wants changed is first proposed, then run by a
- * separate confirmation of exactly that, by the one who asked. What the owner types runs as typed.
+ * or pressed, and checks what they may do at that moment: the owner everything, whoever may see the status what
+ * {@link adminVerdict} allows, everyone else nothing. It takes no roles, because no role gives any of this. What the
+ * model wants changed is first proposed, then run by a separate confirmation of exactly that, by the one who asked. What
+ * the owner types runs as typed. Whatever is run, started or pushed is recorded.
  */
 export class MalachiteGate {
   /** What waits for its confirmation, by the id on its buttons. */
@@ -99,10 +105,10 @@ export class MalachiteGate {
   private readonly now: () => number;
 
   /**
-   * @param options The connections, the log, the access list and the confirmation time.
+   * @param options The connections, the log, the access list, the record and the confirmation time.
    */
   constructor(
-    /** The connections, the log, the access list and the confirmation time. */
+    /** The connections, the log, the access list, the record and the confirmation time. */
     private readonly options: MalachiteGateOptions,
   ) {
     this.now = options.now ?? Date.now;
@@ -115,7 +121,7 @@ export class MalachiteGate {
    * @returns Whether it is.
    */
   isOwner(userId: string): boolean {
-    return this.options.access.has(userId, 'owner');
+    return this.options.access.isOwner(userId);
   }
 
   /**
@@ -125,16 +131,19 @@ export class MalachiteGate {
    * @returns Whether they may.
    */
   mayGiveWork(userId: string): boolean {
-    return this.options.access.has(userId, this.workLevel);
+    return this.options.access.can(this.actor(userId), 'agents');
   }
 
   /**
-   * Says whether there is a Malachite to reach, by either way.
+   * Says whether there is a Malachite to reach, or whether the bot has one of the ways to its computer.
    *
+   * @param way Which: `malachite`, the MCP connection, `cli`, the command line, or `shell`, which needs no Malachite.
+   *   When absent, either of the first two will do.
    * @returns Whether it is set up.
    */
-  isSetUp(): boolean {
-    return this.options.malachite !== undefined || this.options.cli !== undefined;
+  isSetUp(way?: 'malachite' | 'cli' | 'shell'): boolean {
+    const { malachite, cli } = this.options;
+    return (way ? this.options[way] : (malachite ?? cli)) !== undefined;
   }
 
   /**
@@ -144,7 +153,7 @@ export class MalachiteGate {
    * @returns The tools; none without an agent id.
    */
   async tools(userId: string): Promise<DiscoveredTool[]> {
-    this.options.access.require(userId, 'admin');
+    this.requireStatus(userId);
     const tools = (await this.options.malachite?.tools()) ?? [];
     if (this.isOwner(userId)) return tools;
     const givesWork = this.mayGiveWork(userId);
@@ -152,17 +161,15 @@ export class MalachiteGate {
   }
 
   /**
-   * Describes the command line as a tool for the model, with what `mlc --help` says today.
+   * Describes the command line as a tool for the model, with what `mlc --help` says.
    *
    * @param userId Who asks.
    * @returns The tool, or nothing when the bot has no command line.
    */
   async commandLineTool(userId: string): Promise<DiscoveredTool | undefined> {
-    this.options.access.require(userId, 'admin');
+    this.requireStatus(userId);
     if (!this.options.cli) return undefined;
-    const help = await this.options.cli.run(['--help']);
-    if (help.isError) throw new Refusal(`\`mlc --help\` failed: ${help.text.slice(0, 500)}`);
-    return cliTool(help.text, this.isOwner(userId) ? 'owner' : 'admin');
+    return cliTool(await this.options.cli.help(), this.isOwner(userId) ? 'owner' : 'admin');
   }
 
   /**
@@ -172,7 +179,7 @@ export class MalachiteGate {
    * @returns The tool, or nothing when the bot cannot push or the user may not.
    */
   pushTool(userId: string): DiscoveredTool | undefined {
-    this.options.access.require(userId, 'admin');
+    this.requireStatus(userId);
     return this.isOwner(userId) && this.options.push ? PUSH_DEFINITION : undefined;
   }
 
@@ -183,8 +190,9 @@ export class MalachiteGate {
    * @returns The tool, or nothing when the bot has no shell or the user may not use it.
    */
   shellTool(userId: string): DiscoveredTool | undefined {
-    this.options.access.require(userId, 'admin');
-    return this.isOwner(userId) && this.options.shell ? SHELL_DEFINITION : undefined;
+    this.requireStatus(userId);
+    if (!this.isOwner(userId) || !this.options.shell) return undefined;
+    return shellDefinition({ cli: this.isSetUp('cli'), malachite: this.isSetUp('malachite') });
   }
 
   /**
@@ -195,9 +203,10 @@ export class MalachiteGate {
    * @returns Whether it runs, needs that user's confirmation or is refused.
    */
   judge(userId: string, call: ProposedCall): Verdict {
-    const level = this.options.access.levelOf(userId);
-    if (level === 'admin') return adminVerdict(call, this.mayGiveWork(userId));
-    if (level !== 'owner') return { kind: 'refused', reason: 'You may not use Malachite through this bot.' };
+    if (!this.isOwner(userId)) {
+      const reason = this.options.access.refusal(this.actor(userId), 'status');
+      return reason === undefined ? adminVerdict(call, this.mayGiveWork(userId)) : { kind: 'refused', reason };
+    }
     if (call.tool === PUSH_TOOL) {
       if (!this.options.push) return { kind: 'refused', reason: NO_PUSH };
       return readPushArguments(call.args) ? { kind: 'confirm' } : { kind: 'refused', reason: BAD_PUSH };
@@ -220,7 +229,6 @@ export class MalachiteGate {
    * @returns What it gave back.
    */
   async read(userId: string, call: ProposedCall): Promise<ToolResult> {
-    this.options.access.require(userId, 'admin');
     const verdict = this.judge(userId, call);
     if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
     if (verdict.kind === 'confirm') throw new Refusal(`\`${call.tool}\` needs a confirmation.`);
@@ -236,13 +244,16 @@ export class MalachiteGate {
    * @returns What ran and what it printed.
    */
   async typed(userId: string, line: string): Promise<TypedCommand> {
-    this.options.access.require(userId, 'owner');
+    this.options.access.requireOwner(userId);
     const words = splitCommandLine(line);
     const args = words[0] === 'mlc' ? words.slice(1) : words;
     if (!args.length) throw new Refusal('There is no command. Try `status` or `--help`.');
     const verdict = classifyCommand(args);
     if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
-    return { command: formatCommand(args), result: await this.cli().run(args) };
+    const cli = this.cli();
+    const command = formatCommand(args);
+    await this.record(userId, { action: 'ran', subject: CLI_TOOL, detail: command });
+    return { command, result: await cli.run(args) };
   }
 
   /**
@@ -253,7 +264,7 @@ export class MalachiteGate {
    * @returns The id that confirms it, and the exact text that would be sent.
    */
   propose(userId: string, task: string): { id: string; task: string } {
-    this.options.access.require(userId, this.workLevel);
+    this.requireWork(userId);
     this.mcp();
     const trimmed = task.trim();
     if (!trimmed) throw new Refusal('The task is empty.');
@@ -271,7 +282,6 @@ export class MalachiteGate {
    * @returns The id that confirms it, and the prepared push if it is one.
    */
   async proposeCall(userId: string, call: ProposedCall, resume: Resume): Promise<HeldCall> {
-    this.options.access.require(userId, 'admin');
     const verdict = this.judge(userId, call);
     if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
     // A copy, so that what runs is what was shown.
@@ -282,7 +292,7 @@ export class MalachiteGate {
   }
 
   /**
-   * Runs what was proposed, once, for the one who asked, if their level still allows it.
+   * Runs what was proposed, once, for the one who asked, if they still may, and records it.
    *
    * @param userId Who confirms.
    * @param id What {@link MalachiteGate.propose} or {@link MalachiteGate.proposeCall} gave.
@@ -295,25 +305,17 @@ export class MalachiteGate {
     if (!held || held.expiresAt <= this.now()) {
       throw new Refusal('This confirmation has expired or was already used. Ask again.');
     }
-    if (held.kind === 'call') {
-      const verdict = this.judge(userId, held.call);
-      if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
-    }
     if (held.kind === 'task') {
-      const name = await this.mcp().spawn(held.task);
-      await this.options.log.add(name, this.now());
-      return { kind: 'spawned', name };
+      this.requireWork(userId);
+      const malachite = this.mcp();
+      const start = (): Promise<string> => malachite.spawn(held.task);
+      return { kind: 'spawned', name: await this.start(userId, held.task, start, (name: string): string => name) };
     }
-    const { tool, args } = held.call;
-    const result = held.push ? await this.publisher().push(held.push) : await this.run(held.call);
-    // Agents the model started show up in /agents like those of /spawn.
-    const name = tool === 'spawn_agent' && !result.isError ? parseSpawnedName(result.text) : undefined;
-    if (name) await this.options.log.add(name, this.now());
-    // What ran, repeated on the card above what it printed.
-    const words = tool === CLI_TOOL ? readCliArguments(args) : undefined;
-    const line = tool === SHELL_TOOL ? readShellArguments(args) : undefined;
-    const command = words ? formatCommand(words) : line === undefined ? undefined : visible(line);
-    return { kind: 'ran', tool, command, result, resume: held.resume };
+    const verdict = this.judge(userId, held.call);
+    if (verdict.kind === 'refused') throw new Refusal(verdict.reason);
+    const { tool } = held.call;
+    // The command is repeated on the card, above what it printed.
+    return { kind: 'ran', tool, command: commandOf(held.call), result: await this.carryOut(userId, held), resume: held.resume };
   }
 
   /**
@@ -339,7 +341,7 @@ export class MalachiteGate {
   }
 
   /**
-   * Drops everything a user has proposed, for when their level changes. It does not come back with the level.
+   * Drops everything a user has proposed, for when what they may do changes. It does not come back with that.
    *
    * @param userId The user.
    * @returns Nothing.
@@ -356,7 +358,15 @@ export class MalachiteGate {
    * @returns The agents, newest first.
    */
   async agents(userId: string, only?: string): Promise<AgentStatus[]> {
-    this.options.access.require(userId, 'admin');
+    this.requireStatus(userId);
+    const agents = await this.started(only);
+    // Malachite takes its time, and they may have lost the permission meanwhile.
+    this.requireStatus(userId);
+    return agents;
+  }
+
+  /** Looks up the agents for {@link MalachiteGate.agents}. */
+  private async started(only: string | undefined): Promise<AgentStatus[]> {
     const malachite = this.mcp();
     const wanted = only?.trim().replace(/^@/, '').toLowerCase();
     if (wanted && !(await this.options.log.has(wanted))) {
@@ -379,7 +389,7 @@ export class MalachiteGate {
    * @returns The agents.
    */
   async team(userId: string): Promise<Team> {
-    this.options.access.require(userId, 'owner');
+    this.options.access.requireOwner(userId);
     const malachite = this.mcp();
     const started = await this.options.log.latest(MOST_AGENTS);
     if (!started.length) return { agents: [], gone: [] };
@@ -396,20 +406,22 @@ export class MalachiteGate {
   /**
    * Sends an agent the bot started a message, as the user typed it. No confirmation: they typed it themselves.
    *
-   * @param userId Who typed it; the owner or an admin.
+   * @param userId Who typed it; someone who may give agents work.
    * @param agent The agent's name.
    * @param text The message.
    * @returns Once Malachite has it.
    */
   async tell(userId: string, agent: string, text: string): Promise<void> {
-    this.options.access.require(userId, this.workLevel);
+    this.requireWork(userId);
     if (!(await this.options.log.has(agent))) throw new Refusal('The bot did not start an agent of that name.');
-    await this.mcp().ask(agent, text);
+    const malachite = this.mcp();
+    await this.record(userId, { action: 'ran', subject: ASK_TOOL, detail: `@${agent}: ${text}` });
+    await malachite.ask(agent, text);
   }
 
   /**
    * Reads what is in the rooms of agents the bot started, for posting their replies to their channels. It only reads,
-   * and what it gives goes where only the owner and admins look, so it takes no user.
+   * and what it gives goes where only those look who may see what agents do, so it takes no user.
    *
    * @param agents The agents' names; any the bot did not start is left out.
    * @returns The messages by agent name.
@@ -421,9 +433,64 @@ export class MalachiteGate {
     return this.mcp().conversations(started, this.now());
   }
 
-  /** The level it takes to start or message agents. */
-  private get workLevel(): 'admin' | 'owner' {
-    return this.options.workLevel ?? 'admin';
+  /** The user as the access list knows them here: without roles, because none gives what is behind the gate. */
+  private actor(userId: string): Actor {
+    return { id: userId, roleIds: [] };
+  }
+
+  /** Refuses whoever may not look at Malachite. */
+  private requireStatus(userId: string): void {
+    this.options.access.require(this.actor(userId), 'status');
+  }
+
+  /** Refuses whoever may not start agents and send them messages. */
+  private requireWork(userId: string): void {
+    this.options.access.require(this.actor(userId), 'agents');
+  }
+
+  /** Runs what was confirmed and records it. */
+  private async carryOut(userId: string, { call, push }: Extract<Proposal, { kind: 'call' }>): Promise<ToolResult> {
+    const written = commandOf(call) ?? JSON.stringify(call.args);
+    if (call.tool === SPAWN_TOOL) {
+      const nameIn = ({ text, isError }: ToolResult): string | undefined =>
+        isError ? undefined : parseSpawnedName(text);
+      return this.start(userId, written, (): Promise<ToolResult> => this.run(call), nameIn);
+    }
+    if (push) {
+      await this.record(userId, { action: 'pushed', subject: push.project, detail: pushCommand(push) });
+      return this.publisher().push(push);
+    }
+    await this.record(userId, { action: 'ran', subject: call.tool, detail: written });
+    return this.run(call);
+  }
+
+  /**
+   * Starts an agent, which is among those of `/agents` from then on, and records it under its name. A start that failed
+   * is recorded without one: it may have begun all the same.
+   */
+  private async start<T>(
+    userId: string,
+    detail: string,
+    work: () => Promise<T>,
+    nameIn: (outcome: T) => string | undefined,
+  ): Promise<T> {
+    let name: string | undefined;
+    try {
+      const outcome = await work();
+      name = nameIn(outcome);
+      if (name) await this.options.log.add(name, this.now());
+      return outcome;
+    } finally {
+      await this.record(userId, { action: 'started', subject: name ?? SPAWN_TOOL, detail });
+    }
+  }
+
+  /**
+   * Records what a user does. It is waited for before the deed: a command can end the bot, and one that fails half-way
+   * was begun all the same. It never fails.
+   */
+  private record(actorId: string, deed: Omit<Deed, 'actorId'>): Promise<void> {
+    return this.options.audit.record({ actorId, ...deed });
   }
 
   /** Runs a call where it belongs. Whether it may is the caller's to check. */
@@ -482,7 +549,7 @@ export class MalachiteGate {
 
   /** The waiting proposal, refused to everyone but the one it is for and to whoever may no longer propose. */
   private own(userId: string, id: string): Held | undefined {
-    this.options.access.require(userId, 'admin');
+    this.requireStatus(userId);
     const held = this.pending.get(id);
     if (held && held.userId !== userId) throw new Refusal('Only the one who asked for this may press its buttons.');
     return held;
@@ -498,7 +565,7 @@ export class MalachiteGate {
 
   /** The command line. */
   private cli(): MlcCli {
-    if (!this.options.cli) throw new Refusal('This bot has no `mlc` command line.');
+    if (!this.options.cli) throw new Refusal(NO_CLI);
     return this.options.cli;
   }
 }

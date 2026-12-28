@@ -35,7 +35,7 @@ const RULES: Record<'owner' | 'admin', readonly string[]> = {
     'Commands that take or print credentials, ask questions or keep running are refused: the owner runs those in a terminal.',
   ],
   admin: [
-    "Malachite's command line, for an admin of this bot: only commands that report how things stand are run.",
+    "Malachite's command line, for someone who may see how things stand: only commands that report that are run.",
     'Those are status, version, agent ls, agent status, cat ls, ch ls, workflow ls, workflow show and any --help. Every other command is refused.',
   ],
 };

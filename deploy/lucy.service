@@ -1,0 +1,27 @@
+# Keeps the bot running on Linux. Malachite does not run there, but a Malachite MCP server that MALACHITE_MCP_URL names
+# can be reached. Build the bot first (npm run build).
+# Copy this file to /etc/systemd/system/, then replace /PATH/TO/chatbot, /PATH/TO/node and USER, the account that owns
+# the bot's folder (not root).
+# It holds no settings and no secrets: those are in the bot's .env file.
+#
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now lucy
+#   journalctl -u lucy -f
+
+[Unit]
+Description=Lucy, a private Discord bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/PATH/TO/chatbot
+ExecStart=/PATH/TO/node --env-file=.env dist/main.js
+Restart=always
+RestartSec=30
+# Only this account can read the history and the profiles the bot writes.
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -33,6 +33,9 @@ export const messageRowSchema = z.strictObject({
 /** The id of a row of `messages`, returned by raw SQL as text. */
 export const messageIdRowSchema = z.strictObject({ id: snowflake });
 
+/** Someone's name in `messages`, returned by raw SQL. */
+export const messageAuthorNameRowSchema = z.strictObject({ author_id: text, author_name: text, latest_id: snowflake });
+
 /** Validates {@link SaveMessageInput}. */
 export const saveMessageInputSchema = z.strictObject({
   id: snowflake,
@@ -59,6 +62,33 @@ export const findMessagesInputSchema = z.strictObject({ ids: z.array(snowflake) 
 
 /** Validates {@link FindRecentMessagesInput}. */
 export const findRecentMessagesInputSchema = z.strictObject({ channelId: snowflake, limit });
+
+/** Validates {@link FindMessagesAroundInput}. */
+export const findMessagesAroundInputSchema = z.strictObject({
+  id: snowflake,
+  before: z.number().int().nonnegative(),
+  after: z.number().int().nonnegative(),
+});
+
+/** Validates {@link ListMessagesInput}. */
+export const listMessagesInputSchema = z.strictObject({
+  channelIds: z.array(snowflake),
+  authorIds: z.array(snowflake).optional(),
+  afterId: snowflake.optional(),
+  beforeId: snowflake.optional(),
+  excludeIds: z.array(snowflake).optional(),
+  earliest: z.boolean().optional(),
+  limit,
+});
+
+/** Validates {@link FindMessageAuthorNamesInput}. */
+export const findMessageAuthorNamesInputSchema = z.strictObject({ channelIds: z.array(snowflake) });
+
+/** Validates {@link FindMessageIdsOfAuthorInput}. */
+export const findMessageIdsOfAuthorInputSchema = z.strictObject({ authorId: snowflake, limit });
+
+/** Validates {@link CountMessagesOfAuthorInput}. */
+export const countMessagesOfAuthorInputSchema = z.strictObject({ authorId: snowflake, guildId: snowflake.optional() });
 
 /** Validates {@link RemoveMessagesInput}. */
 export const removeMessagesInputSchema = z.strictObject({ ids: z.array(snowflake) });

@@ -10,6 +10,12 @@ export const GENERAL = '900000000000000010';
 export const STAFF = '900000000000000011';
 
 /**
+ * How long a test waits for what a program does that it has started, in milliseconds: so long that only one that hangs
+ * runs into it, and less than the whole test may take, so that it is said what was waited for.
+ */
+export const PATIENCE_MS = 60_000;
+
+/**
  * A realistic snowflake, larger than Number.MAX_SAFE_INTEGER, ordered by `n`.
  *
  * @param n The position.

@@ -1,8 +1,8 @@
 import { Command, type CommandContext, createStringOption, Declare, MessageFlags, Middlewares, Options } from 'seyfert';
 import { z } from 'zod';
+import type { Answer } from '../answer';
 import { callCard } from '../discord/confirmCard';
 import { explain } from '../discord/explain';
-import type { Reply } from '../discord/reply';
 import { PUSH_TOOL, pushArgumentsSchema } from '../malachite/push';
 import { Refusal } from '../refusal';
 
@@ -35,7 +35,7 @@ export default class PushCommand extends Command {
       }
       const call = { tool: PUSH_TOOL, args: input.data };
       // There is no model to go on once it has run: the card shows what git printed.
-      const resume = (): Promise<Reply[]> => Promise.resolve([]);
+      const resume = (): Promise<Answer> => Promise.resolve({ replies: [], reactions: [] });
       const held = await ctx.client.services.gate.proposeCall(ctx.author.id, call, resume);
       await ctx.editOrReply({ ...callCard(held, call), flags: MessageFlags.Ephemeral });
     } catch (error) {

@@ -1,6 +1,7 @@
-import type { Prisma } from '../../generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 import { toMessage } from '../message/mapper';
 import type { MessageFts, MessageFtsWithMessage } from './domain';
+import type { MessageMatchFilter } from './dto';
 import { MessageFtsDataError } from './errors';
 import { toMessageFts } from './mapper';
 import { messageFtsCountRowSchema, messageFtsIdRowSchema } from './schema';
@@ -20,6 +21,7 @@ function idFromRow(row: unknown): string {
  * @param guildId The server.
  * @param channelIds The channels that may be returned.
  * @param limit The most ids to read.
+ * @param filter What else has to fit.
  * @returns The ids of the matching messages.
  */
 export async function matchMessageIds(
@@ -28,12 +30,23 @@ export async function matchMessageIds(
   guildId: string,
   channelIds: readonly string[],
   limit: number,
+  { authorIds, afterId, beforeId }: MessageMatchFilter = {},
 ): Promise<string[]> {
+  // The `+` has the ids of the author looked up for each match. Asking the index for each id of a busy author instead
+  // takes a hundred times as long.
+  const byAuthor =
+    authorIds === undefined
+      ? Prisma.empty
+      : Prisma.sql`AND +f.rowid IN (
+          SELECT id FROM messages WHERE author_id IN (SELECT value FROM json_each(${JSON.stringify(authorIds)})))`;
+  const newer = afterId === undefined ? Prisma.empty : Prisma.sql`AND f.rowid > CAST(${afterId} AS INTEGER)`;
+  const older = beforeId === undefined ? Prisma.empty : Prisma.sql`AND f.rowid < CAST(${beforeId} AS INTEGER)`;
   // CROSS JOIN keeps the index as the outer loop.
   const rows: unknown[] = await db.$queryRaw`
     SELECT CAST(m.id AS TEXT) AS id FROM messages_fts f CROSS JOIN messages m ON m.id = f.rowid
     WHERE messages_fts MATCH ${match} AND m.guild_id = ${guildId}
       AND m.channel_id IN (SELECT value FROM json_each(${JSON.stringify(channelIds)}))
+      ${byAuthor} ${newer} ${older}
     ORDER BY f.rowid DESC LIMIT ${limit}`;
   return rows.map(idFromRow);
 }

@@ -5,12 +5,18 @@ import { z } from 'zod';
 import { type Database, openDatabase } from '../database';
 import type { Prisma } from '../generated/prisma/client';
 import {
+  addAuditEvent,
+  addReminder,
+  addUsageTokens,
+  countQuestion,
+  getAccessEntryCount,
   getAgentChannelCount,
-  getAllowedUserCount,
+  getAuditEventCount,
   getChannelCount,
   getChannelSyncCount,
   getCommandRegistrationCount,
   getDeletedMessageCount,
+  getKnowledgeNoteCount,
   getLucyChannelCount,
   getMessageCount,
   getMessageFtsConfigCount,
@@ -18,10 +24,13 @@ import {
   getMessageFtsDataCount,
   getMessageFtsDocsizeCount,
   getMessageFtsIdxCount,
+  getPersonSettingCount,
   getProfileCount,
   getProfileCursorCount,
   getProfileOptOutCount,
+  getReminderCount,
   getSpawnedAgentCount,
+  getUsageDayCount,
   getVocabCount,
   getVocabDeleteCount,
   getVocabFtsConfigCount,
@@ -30,10 +39,12 @@ import {
   getVocabFtsDocsizeCount,
   getVocabFtsIdxCount,
   recordProfileOptOut,
+  saveAccessEntry,
   saveAgentChannel,
-  saveAllowedUser,
   saveCommandRegistration,
+  saveKnowledgeNote,
   saveLucyChannel,
+  savePersonSetting,
   saveProfile,
   saveProfileCursor,
 } from '../models';
@@ -56,8 +67,18 @@ export interface SeedCounts {
   readonly agent_channels: number;
   /** Channels where the bot answers without a mention. */
   readonly lucy_channels: number;
-  /** People besides the owner who may use the bot. */
-  readonly allowed_users: number;
+  /** People and roles with an entry about what they may do. */
+  readonly access_entries: number;
+  /** Recorded actions of the audit trail. */
+  readonly audit_events: number;
+  /** Days on which someone used the bot, each person's counted for itself. */
+  readonly usage_days: number;
+  /** Reminders that are still to come. */
+  readonly reminders: number;
+  /** Notes servers wrote down for the bot. */
+  readonly knowledge_notes: number;
+  /** People who set something for themselves. */
+  readonly person_settings: number;
   /** Recorded channels and threads. */
   readonly channels: number;
   /** Channels with a recorded history position. */
@@ -145,7 +166,12 @@ async function countRows(database: Database): Promise<SeedCounts> {
   return database.run(async (db: Prisma.TransactionClient): Promise<SeedCounts> => ({
     agent_channels: await getAgentChannelCount(db),
     lucy_channels: await getLucyChannelCount(db),
-    allowed_users: await getAllowedUserCount(db),
+    access_entries: await getAccessEntryCount(db),
+    audit_events: await getAuditEventCount(db),
+    usage_days: await getUsageDayCount(db),
+    reminders: await getReminderCount(db),
+    knowledge_notes: await getKnowledgeNoteCount(db),
+    person_settings: await getPersonSettingCount(db),
     channels: await getChannelCount(db),
     channel_sync: await getChannelSyncCount(db),
     command_registrations: await getCommandRegistrationCount(db),
@@ -168,6 +194,48 @@ async function countRows(database: Database): Promise<SeedCounts> {
     vocab_fts_docsize: await getVocabFtsDocsizeCount(db),
     vocab_fts_idx: await getVocabFtsIdxCount(db),
   }));
+}
+
+/** Allows a person to use the bot, and stores what they and the owner then did with it. */
+async function addExampleUse(db: Prisma.TransactionClient, at: number): Promise<void> {
+  const userId = '800000000000000002';
+  const ownerId = '800000000000000009';
+  const timeZone = 'Europe/Berlin';
+  await saveAccessEntry(db, {
+    subjectKind: 'user',
+    subjectId: userId,
+    guildId: null,
+    level: 'member',
+    granted: ['knowledge'],
+    withheld: [],
+    dailyQuestions: 50,
+    expiresAt: null,
+    addedBy: ownerId,
+    addedAt: at,
+  });
+  await addAuditEvent(db, { at, actorId: ownerId, action: 'access-added', subject: userId, detail: 'member' });
+  await countQuestion(db, { userId, day: '2026-01-01', limit: 50 });
+  await addUsageTokens(db, { userId, day: '2026-01-01', promptTokens: 1_200, completionTokens: 90 });
+  await savePersonSetting(db, { userId, timeZone });
+  await addReminder(db, {
+    userId,
+    guildId: GUILD_ID,
+    channelId: GENERAL_ID,
+    messageId: String(FIRST_MESSAGE + 1n),
+    text: 'Check the new dashboard.',
+    dueAt: at + 24 * 60 * 60_000,
+    repeat: 'none',
+    timeZone,
+    private: false,
+    createdAt: at,
+  });
+  await saveKnowledgeNote(db, {
+    guildId: GUILD_ID,
+    title: 'Deployments',
+    text: 'We ship on Fridays.',
+    authorId: ownerId,
+    updatedAt: at,
+  });
 }
 
 /**
@@ -211,7 +279,7 @@ export async function seedDatabase(database: Database): Promise<SeedCounts> {
     });
     await saveLucyChannel(db, { guildId: GUILD_ID, channelId: '900000000000000021' });
     await saveCommandRegistration(db, { guildId: GUILD_ID, digest: '0'.repeat(64), joinedAt: addedAt });
-    await saveAllowedUser(db, { userId: '800000000000000002', level: 'member', addedAt });
+    await addExampleUse(db, addedAt);
     await saveProfile(db, { userId: '800000000000000001', updatedAt: addedAt, detailCount: 2 });
     await recordProfileOptOut(db, { userId: '800000000000000003', optedOutAt: addedAt });
     await saveProfileCursor(db, { channelId: GENERAL_ID, messageId: String(FIRST_MESSAGE + 5n) });

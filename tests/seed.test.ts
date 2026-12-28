@@ -21,7 +21,7 @@ describe('seed script', () => {
     const database = await openDatabase(':memory:');
     const counts = await seedDatabase(database);
 
-    expect(Object.keys(counts)).toHaveLength(24);
+    expect(Object.keys(counts)).toHaveLength(29);
     for (const [model, count] of Object.entries(counts)) expect(count, model).toBeGreaterThan(0);
     await database.close();
   });

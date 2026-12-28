@@ -3,8 +3,15 @@ import { redactSecrets } from './redact';
 
 /** What the owner is told while the agent works on their message. */
 export type ReplyProgress =
+  /** The message has its turn: from now on the agent works on it. `turn` is what the agent is stopped by meanwhile. */
+  | { kind: 'begun'; turn: string }
   /** It used a tool: the `count`th time for this message. */
   | { kind: 'step'; count: number; tool: string; about?: string }
+  /**
+   * It wrote: `text` is all of the message it is writing, as far as it can be shown. It is empty again when the agent
+   * begins another message.
+   */
+  | { kind: 'text'; text: string }
   /**
    * It may not go on before the owner allows something: `action` says what kind of thing, `detail` is the command,
    * path, host or tool input it is about, and `exact` whether nothing in `detail` had to be blanked out.
@@ -12,6 +19,8 @@ export type ReplyProgress =
   | { kind: 'approval'; id: string; action: string; detail: string; exact: boolean; reason: string }
   /** What it asked for under `id` was allowed or denied. */
   | { kind: 'decided'; id: string; allowed: boolean }
+  /** What it asked for under `id` waits for no answer any more, because the agent was stopped. */
+  | { kind: 'withdrawn'; id: string }
   /** It left a plan or questions for the owner to answer in Malachite. */
   | { kind: 'card'; title: string };
 
@@ -20,6 +29,8 @@ export type Approval = Extract<ReplyProgress, { kind: 'approval' }>;
 
 const partSchema = z.object({
   type: z.string(),
+  // Only for the preview: a part that has something else here still counts for all the rest.
+  text: z.string().optional().catch(undefined),
   name: z.string().optional(),
   title: z.string().optional(),
   input: z.unknown().optional(),
@@ -52,7 +63,15 @@ const eventSchema = z.discriminatedUnion('event', [
   }),
   z.object({
     event: z.literal('message_delta'),
-    data: z.object({ id: z.string(), delta: z.object({ type: z.string(), part: partSchema.optional() }) }),
+    data: z.object({
+      id: z.string(),
+      delta: z.object({
+        type: z.string(),
+        part: partSchema.optional(),
+        index: z.number().optional().catch(undefined),
+        text: z.string().optional().catch(undefined),
+      }),
+    }),
   }),
   z.object({
     event: z.enum(['permission_requested', 'permission_resolved']),
@@ -67,6 +86,7 @@ const eventSchema = z.discriminatedUnion('event', [
 ]);
 
 type Event = z.infer<typeof eventSchema>;
+type Delta = Extract<Event, { event: 'message_delta' }>['data']['delta'];
 
 /** One printed line as an event. A line that is none does not pass. */
 const lineSchema = z
@@ -91,6 +111,62 @@ export function bareId(id: string): string {
   return id.replace(/^ag_/, '').toUpperCase();
 }
 
+/** The text of a part, which may have none yet; undefined for a part that is something else. */
+function textOf({ type, text = '' }: Part): string | undefined {
+  return type === 'text' ? text : undefined;
+}
+
+/**
+ * The last word of a text when it may not be written to its end. Where words are not set apart by spaces, a letter ends
+ * one, and a word of letters has ended when marks follow it, such as a full stop.
+ */
+const LAST_WORD = /(?<![^\s\p{Lo}])(?!\p{L}*[^\s\p{L}\p{N}]+$)[^\s\p{Lo}]+$/u;
+
+/** How many characters at the end of a text are the beginning of one of the secrets. */
+function begunSecret(text: string, secrets: readonly string[]): number {
+  const begun = (secret: string): number => {
+    let length = Math.min(secret.length - 1, text.length);
+    while (length > 0 && !text.endsWith(secret.slice(0, length))) length--;
+    return Math.max(length, 0);
+  };
+  return Math.max(0, ...secrets.map(begun));
+}
+
+/**
+ * What of a text that is still being written can be shown once it is redacted. Its last word waits until it is written
+ * to its end, because it may be the first part of a credential, which is known only by its whole.
+ */
+function finished(text: string, secrets: readonly string[]): string {
+  const held = Math.max(begunSecret(text, secrets), LAST_WORD.exec(text)?.[0].length ?? 0);
+  return text.slice(0, text.length - held);
+}
+
+/**
+ * Takes away the last word of a text that was cut off, unless it was written to its end: it may be the first part of a
+ * credential, and what would tell so was never written.
+ *
+ * @param text The text, as far as it was written.
+ * @param secrets What must not be shown.
+ * @returns The text, with `…` where something is missing. It still has to be redacted.
+ */
+export function withoutCutOff(text: string, secrets: readonly string[]): string {
+  const whole = finished(text, secrets);
+  return whole === text ? text : `${whole}…`;
+}
+
+/** The message the agent is writing: the text of each of its parts, undefined for one that is no text. */
+interface Written {
+  id: string;
+  texts: (string | undefined)[];
+}
+
+/** All of a message that can be shown by now, its parts set apart as in the answer. */
+function previewOf({ texts }: Written, secrets: readonly string[]): string {
+  // A part that another one follows is written to its end.
+  const parts = [...texts.slice(0, -1), finished(texts.at(-1) ?? '', secrets)];
+  return redactSecrets(parts.filter(Boolean).join('\n\n'), secrets);
+}
+
 /** What a subject asks to do, and to what. */
 function wanted(subject: Subject): { action: string; detail: string } {
   switch (subject.type) {
@@ -107,7 +183,9 @@ function wanted(subject: Subject): { action: string; detail: string } {
 }
 
 /**
- * Reads what `mlc send --wait --json` prints, line by line, for what the owner should see of the agent's work.
+ * Reads what `mlc send --wait --json` prints, line by line, for what the owner should see of the agent's work. The text
+ * is a preview: where the lines leave something out or come in another order, it lacks that, and the answer does not
+ * depend on it.
  *
  * @param agentId The agent: what others in its room do is left out.
  * @param secrets Blanked out of everything that is passed on.
@@ -125,7 +203,17 @@ export function progressReader(
   /** The permissions that were reported and are still open. */
   const open = new Set<string>();
   let count = 0;
+  let writing: Written | undefined;
+  /** The text that was reported last. */
+  let shown = '';
   const redacted = (text: string): string => redactSecrets(text, secrets);
+
+  const showText = (): void => {
+    const text = writing ? previewOf(writing, secrets) : '';
+    if (text === shown) return;
+    shown = text;
+    report({ kind: 'text', text });
+  };
 
   const readPart = (part: Part): void => {
     if (part.type === 'tool_call' && part.name) {
@@ -137,6 +225,19 @@ export function progressReader(
     }
   };
 
+  /** Adds text to a part, or a part to the message; what fits nowhere is left out. */
+  const readDelta = (id: string, { type, part, index, text }: Delta): void => {
+    const texts = writing?.id === id ? writing.texts : undefined;
+    if (type === 'push' && part) {
+      texts?.push(textOf(part));
+      readPart(part);
+    } else if (type === 'text' && index !== undefined && text !== undefined) {
+      const before = texts?.[index];
+      if (texts && before !== undefined) texts[index] = before + text;
+    }
+    showText();
+  };
+
   return (line: string): void => {
     const parsed = lineSchema.safeParse(line);
     if (!parsed.success) return;
@@ -144,11 +245,14 @@ export function progressReader(
     if (event.event === 'message_created') {
       const { id, author, parts } = event.data;
       if (author.type !== 'agent' || bareId(author.id ?? '') !== agent) return;
+      if (own.has(id)) return;
       own.add(id);
+      writing = { id, texts: parts.map(textOf) };
       parts.forEach(readPart);
+      showText();
     } else if (event.event === 'message_delta') {
       const { id, delta } = event.data;
-      if (own.has(id) && delta.type === 'push' && delta.part) readPart(delta.part);
+      if (own.has(id)) readDelta(id, delta);
     } else {
       const { id, reason, subject, resolution } = event.data;
       if (bareId(event.data.agent) !== agent) return;

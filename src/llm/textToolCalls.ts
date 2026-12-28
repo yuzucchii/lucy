@@ -38,9 +38,12 @@ export interface WrittenTool {
 }
 
 /** The names of the tags. Only with a suffix are they control tags and not words about them. */
-const NAMES = '(?:tool_calls|tool_call|tool_sep|arg_key|arg_value)';
-/** One tag, opening or closing. */
-const TAG = new RegExp(`</?${NAMES}:[\\w-]+>`);
+const TAG_NAMES = ['tool_calls', 'tool_call', 'tool_sep', 'arg_key', 'arg_value'] as const;
+const NAMES = `(?:${TAG_NAMES.join('|')})`;
+/** One tag, opening or closing. The last one of a text may be cut off anywhere in its suffix. */
+const TAG = new RegExp(`</?${NAMES}:(?:[\\w-]+>|[\\w-]*$)`);
+/** The end of a text that may be the beginning of a tag, up to its suffix. */
+const TAG_BEGUN = /<\/?(\w*)$/;
 /** The `<` that starts a tag. */
 const TAG_START = new RegExp(`<(?=/?${NAMES}:[\\w-]+>)`, 'g');
 /** The tag that opens the calls of a reply. */
@@ -113,6 +116,33 @@ export function readMarkedReply(content: string, tools: readonly WrittenTool[]):
   if (!opening || opening.index !== first.index) return { text };
   const [tag, suffix = ''] = opening;
   return { text, calls: readCalls(content.slice(opening.index + tag.length), suffix, tools) };
+}
+
+/**
+ * Leaves out everything from the first tag on, of a text that is still being written.
+ *
+ * @param content The text so far.
+ * @returns What stands before the first tag, or before the last characters when they may yet turn out to begin one.
+ */
+export function textBeforeTags(content: string): string {
+  const tag = TAG.exec(content);
+  if (tag) return content.slice(0, tag.index);
+  const begun = TAG_BEGUN.exec(content);
+  if (!begun) return content;
+  const [, letters = ''] = begun;
+  const mayBeTag = TAG_NAMES.some((name: string): boolean => name.startsWith(letters));
+  return mayBeTag ? content.slice(0, begun.index) : content;
+}
+
+/**
+ * Leaves out the tag within which a text was cut off. A text with a whole tag stays as it is: a call was being written,
+ * and what stands before it is not all the model wanted to say.
+ *
+ * @param content The text, up to where it was cut off.
+ * @returns What stands before the tag that was just beginning.
+ */
+export function withoutCutTag(content: string): string {
+  return TAG.exec(content)?.[0].endsWith('>') ? content : textBeforeTags(content);
 }
 
 /**

@@ -1,27 +1,22 @@
 import type { ApiUser, DispatchResult } from '@slipher/testing';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { SubCommand } from 'seyfert';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { AccessList, atLeast } from '../src/access';
 import * as commands from '../src/commands';
 import * as components from '../src/components';
 import { spawnCard } from '../src/discord/confirmCard';
 import { SOUL_FIELD, SOUL_FORM } from '../src/discord/soulForm';
 import { openChannelIds } from '../src/discord/channels';
-import { type FetchApplication, startIfApplicationFits } from '../src/discord/applicationCheck';
-import { openDatabase } from '../src/database';
-import type { CompletionOptions, ToolDefinition } from '../src/llm/gateway';
+import { OPEN_COMMANDS } from '../src/discord/middlewares';
+import { startIfApplicationFits } from '../src/discord/applicationCheck';
 import { adminMayUse, adminVerdict, isStatusCommand } from '../src/malachite/adminPolicy';
 import type { ProposedCall } from '../src/malachite/toolLoop';
+import type { WebRequest } from '../src/webAnswer';
 import type { Material } from './fakeDiscord';
 import { ALICE, BOB, OWNER, setup, type Source, STRANGER, type TestWorld } from './fakeDiscord';
 import { type FakeCli } from './fakeCli';
 import { type FakeMalachite, fakeMalachite, readCard } from './fakeMalachite';
 import { fakeProject } from './fakeProject';
-
-const offered = (options: CompletionOptions | undefined): string[] =>
-  (options?.tools ?? []).map((tool: ToolDefinition): string => tool.name);
 
 describe('a bot with members and admins', () => {
   let cli: FakeCli;
@@ -115,13 +110,13 @@ describe('a bot with members and admins', () => {
   });
 
   describe('a member', () => {
-    test('is answered, with no tools to use', async () => {
+    test('is answered, with no tool of Malachite', async () => {
       world.model.state.turns = [[{ name: 'list_channels' }]];
 
       await world.post('what are the agents doing?', { author: ALICE, mention: true });
 
       expect(world.sent()).toHaveLength(1);
-      expect(offered(world.model.requests[0]?.options)).toEqual([]);
+      expect(world.malachiteTools(world.model.requests[0])).toEqual([]);
       expect(malachite.entries()).toEqual([]);
       expect(commandsRun()).toEqual([]);
     });
@@ -157,8 +152,8 @@ describe('a bot with members and admins', () => {
       expect(submitted.content).toContain('Only the owner');
       expect(existsSync(world.soulFiles.path)).toBe(false);
 
-      expect((await slash(ALICE, 'access', { user: STRANGER, level: 'member' }, 'add')).content).toContain('Only the owner');
-      expect((await slash(ALICE, 'access', { user: BOB }, 'remove')).content).toContain('Only the owner');
+      expect((await slash(ALICE, 'access', { who: STRANGER, level: 'member' }, 'add')).content).toContain('Only the owner');
+      expect((await slash(ALICE, 'access', { who: BOB }, 'remove')).content).toContain('Only the owner');
       expect(world.services.access.levelOf(STRANGER.id)).toBeUndefined();
       expect(world.services.access.levelOf(BOB.id)).toBe('admin');
     });
@@ -188,7 +183,7 @@ describe('a bot with members and admins', () => {
     test('is offered only the tools an admin may use', async () => {
       await world.post('what are the agents doing?', { author: BOB, mention: true });
 
-      expect(offered(world.model.requests[0]?.options).sort()).toEqual([
+      expect(world.malachiteTools(world.model.requests[0]).sort()).toEqual([
         'list_channels',
         'list_children',
         'mlc',
@@ -212,11 +207,13 @@ describe('a bot with members and admins', () => {
 
     test('cannot allow anyone, nor raise their own level', async () => {
       for (const user of [BOB, STRANGER]) {
-        const result = await slash(BOB, 'access', { user, level: 'admin' }, 'add');
+        const result = await slash(BOB, 'access', { who: user, level: 'admin' }, 'add');
         expect(result.content).toContain('Only the owner of this bot');
       }
-      await slash(BOB, 'access', { user: ALICE }, 'remove');
-      await expect(world.services.access.add(BOB.id, STRANGER.id, 'member')).rejects.toThrow('Only the owner');
+      await slash(BOB, 'access', { who: ALICE }, 'remove');
+      await expect(
+        world.services.access.save(BOB.id, { kind: 'user', id: STRANGER.id }, { level: 'member' }),
+      ).rejects.toThrow('Only the owner');
 
       expect(world.services.access.levelOf(BOB.id)).toBe('admin');
       expect(world.services.access.levelOf(ALICE.id)).toBe('member');
@@ -244,22 +241,24 @@ describe('a bot with members and admins', () => {
 
   describe('the owner', () => {
     test('allows, lists and removes people', async () => {
-      const added = await slash(OWNER, 'access', { user: STRANGER, level: 'member' }, 'add');
+      const added = await slash(OWNER, 'access', { who: STRANGER, level: 'member' }, 'add');
       expect(added.content).toContain('is now a member');
       expect(added.ephemeral).toBe(true);
 
       await world.post('hello', { author: STRANGER, mention: true });
       expect(world.sent()).toHaveLength(1);
 
-      expect((await slash(OWNER, 'access', {}, 'list')).content).toContain(`<@${STRANGER.id}>: member`);
-      expect((await slash(OWNER, 'access', { user: STRANGER }, 'remove')).content).toContain('may no longer');
+      const listed = await slash(OWNER, 'access', {}, 'list');
+      expect(listed.embedView?.description).toContain(`<@${STRANGER.id}>: member`);
+      expect(listed.ephemeral).toBe(true);
+      expect((await slash(OWNER, 'access', { who: STRANGER }, 'remove')).content).toContain('may no longer');
 
       await world.post('hello again', { author: STRANGER, mention: true });
       expect(world.sent()).toHaveLength(1);
     });
 
     test('cannot be put on the list below their own level', async () => {
-      const result = await slash(OWNER, 'access', { user: OWNER, level: 'member' }, 'add');
+      const result = await slash(OWNER, 'access', { who: OWNER, level: 'member' }, 'add');
 
       expect(result.content).toBeTruthy();
       expect(world.services.access.levelOf(OWNER.id)).toBe('owner');
@@ -269,7 +268,8 @@ describe('a bot with members and admins', () => {
   describe('someone who is removed or moved down while a button waits', () => {
     test('can no longer press it', async () => {
       const card = await publicCard(BOB);
-      await slash(OWNER, 'access', { user: BOB }, 'remove');
+      await slash(OWNER, 'access', { who: BOB }, 'remove');
+      expect(world.services.gate.isPending(card.confirm.split(':')[2] ?? '')).toBe(false);
 
       const pressed = await press(BOB, card.confirm);
 
@@ -278,14 +278,14 @@ describe('a bot with members and admins', () => {
         'Only the owner',
       );
       // Allowing them again does not bring back what they asked for before.
-      await slash(OWNER, 'access', { user: BOB, level: 'admin' }, 'add');
+      await slash(OWNER, 'access', { who: BOB, level: 'admin' }, 'add');
       expect((await press(BOB, card.confirm)).followups[0]?.content).toContain('expired');
       expect(malachite.spawns()).toEqual([]);
     });
 
     test('loses it when they become a member', async () => {
       const card = await publicCard(BOB);
-      await slash(OWNER, 'access', { user: BOB, level: 'member' }, 'add');
+      await slash(OWNER, 'access', { who: BOB, level: 'member' }, 'add');
 
       expect((await press(BOB, card.confirm)).content).toContain('Only the owner');
       expect(malachite.spawns()).toEqual([]);
@@ -321,69 +321,62 @@ describe('a bot with members and admins', () => {
   });
 });
 
-describe('the level each command, button and form takes', () => {
-  // A new one fails this test until it is listed here: without a middleware every member may use it.
-  test('is declared as a middleware on it', () => {
-    const declared = Object.fromEntries(
-      Object.entries({ ...commands, ...components }).map(([name, Declared]) => [name, new Declared().middlewares ?? []]),
-    );
+describe('what each command, menu, button and form takes', () => {
+  /** What Seyfert reads from a class: its middlewares, and for a set of commands its parts with theirs. */
+  interface Declared {
+    name?: string;
+    middlewares?: readonly string[];
+    options?: readonly { name?: string; middlewares?: readonly string[] }[];
+  }
+  const isRule = (middleware: string): boolean => /^needs[A-Z]/.test(middleware) || middleware === 'ownerOnly';
+  /** The parts of a command that anyone who may use the bot could run, because neither they nor it declare a rule. */
+  const unguarded = ({ name = '?', middlewares = [], options = [] }: Declared): string[] => {
+    if (middlewares.some(isRule)) return [];
+    const parts = options.filter((option) => option instanceof SubCommand);
+    if (!parts.length) return [name];
+    return parts.filter((part) => !(part.middlewares ?? []).some(isRule)).map((part) => `${name} ${part.name}`);
+  };
 
-    expect(declared).toEqual({
-      AccessCommand: ['ownerOnly'],
-      AgentsCommand: ['adminsOnly'],
-      ApprovalAnswer: ['ownerOnly'],
-      AskCommand: [],
-      InitCommand: ['ownerOnly'],
-      MlcCommand: ['ownerOnly'],
-      ProfileCommand: [],
-      PushCommand: ['ownerOnly'],
-      SoulCommand: ['ownerOnly'],
-      SpawnCommand: ['adminsOnly'],
-      SpawnedCommand: ['ownerOnly'],
-      MalachiteConfirm: ['adminsOnly'],
-      SoulEdit: ['ownerOnly'],
-    });
-  });
-});
+  test('is declared as a middleware on it, but for the open parts of /profile', async () => {
+    // What the bot has loaded from its folders is what people can use, whatever the barrels name.
+    const world = await setup();
+    const { commands: loaded, components: parts } = world.client;
 
-describe('the list of who may use the bot', () => {
-  const owner = '800000000000000003';
-  const someone = '800000000000000001';
-
-  test('orders the levels', () => {
-    expect(atLeast('owner', 'admin')).toBe(true);
-    expect(atLeast('member', 'admin')).toBe(false);
-    expect(atLeast('admin', 'admin')).toBe(true);
+    expect(loaded.values.length).toBeGreaterThan(0);
+    expect(new Set(loaded.values.flatMap(unguarded))).toEqual(OPEN_COMMANDS);
+    expect(parts.commands.length).toBeGreaterThan(0);
+    for (const component of parts.commands) {
+      expect((component.middlewares ?? []).some(isRule), component.constructor.name).toBe(true);
+    }
+    await world.close();
   });
 
-  test('is kept in the database, and gives an owner who is gone from the host nothing', async () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'access-')), 'bot.db');
-    const first = await openDatabase(path);
-    const list = await AccessList.open(first, owner);
-    await list.add(owner, someone, 'admin');
-    expect(list.has(someone, 'member')).toBe(true);
-    expect(list.has(someone, 'owner')).toBe(false);
-    expect(() => list.require(someone, 'owner')).toThrow('Only the owner');
-    expect(list.list(owner)).toEqual([expect.objectContaining({ userId: someone, level: 'admin' })]);
-    await first.close();
-
-    const second = await openDatabase(path);
-    const reopened = await AccessList.open(second, undefined);
-    expect(reopened.levelOf(someone)).toBe('admin');
-    expect(reopened.levelOf(owner)).toBeUndefined();
-    await expect(reopened.remove(owner, someone)).rejects.toThrow('Only the owner');
-    await second.close();
+  test('is a rule that finds a command and a part of one without a middleware', () => {
+    expect(unguarded({ name: 'new' })).toEqual(['new']);
+    expect(unguarded({ name: 'new', middlewares: ['membersOnly'] })).toEqual(['new']);
+    expect(unguarded({ name: 'new', middlewares: ['needsChat'] })).toEqual([]);
+    expect(unguarded(new commands.ProfileCommand())).toEqual(['profile view', 'profile delete']);
   });
 
-  test('says whether there was anyone to remove', async () => {
-    const database = await openDatabase(':memory:');
-    const list = await AccessList.open(database, owner);
-    await list.add(owner, someone, 'member');
+  test('is still the owner for what was the owner\'s, and a permission for the rest', () => {
+    const taken = (Command: new () => Declared): readonly string[] | undefined => new Command().middlewares;
 
-    expect(await list.remove(owner, someone)).toBe(true);
-    expect(await list.remove(owner, someone)).toBe(false);
-    expect(list.levelOf(someone)).toBeUndefined();
-    await database.close();
+    for (const Command of [
+      commands.AccessCommand,
+      commands.InitCommand,
+      commands.MlcCommand,
+      commands.PushCommand,
+      commands.SoulCommand,
+      commands.SpawnedCommand,
+      components.ApprovalAnswer,
+      components.SoulEdit,
+    ]) {
+      expect(taken(Command), Command.name).toEqual(['ownerOnly']);
+    }
+    expect(taken(commands.AskCommand)).toEqual(['needsChat']);
+    expect(taken(commands.AgentsCommand)).toEqual(['needsStatus']);
+    expect(taken(commands.SpawnCommand)).toEqual(['needsAgents']);
+    expect(taken(components.MalachiteConfirm)).toEqual(['needsStatus']);
   });
 });
 
@@ -410,15 +403,15 @@ describe('what an admin may do', () => {
 
 describe('a public application', () => {
   const answering =
-    (body: unknown, status: number = 200): FetchApplication =>
+    (body: unknown, status: number = 200): WebRequest =>
     () =>
       Promise.resolve(Response.json(body, { status }));
 
-  const startWith = async (fetchApplication: FetchApplication): Promise<{ started: boolean; error: string }> => {
+  const startWith = async (request: WebRequest, token = 'the-token'): Promise<{ started: boolean; error: string }> => {
     let started = false;
     let error = '';
     try {
-      await startIfApplicationFits('the-token', fetchApplication, () => {
+      await startIfApplicationFits(token, request, () => {
         started = true;
         return Promise.resolve();
       });
@@ -458,11 +451,30 @@ describe('a public application', () => {
     ['Discord rejects the token', answering({}, 401)],
     ['Discord cannot be asked', answering({}, 500)],
     ['the answer does not say', answering({ id: '1' })],
-  ])('is not ruled out, so the bot does not start, when %s', async (_, fetchApplication) => {
-    const { started, error } = await startWith(fetchApplication);
+  ])('is not ruled out, so the bot does not start, when %s', async (_, request) => {
+    const { started, error } = await startWith(request);
 
     expect(started).toBe(false);
     expect(error).toContain('did not start');
+  });
+
+  test('is not ruled out without a way to Discord, so the bot does not start, and says what is in the way', async () => {
+    const lookup = Object.assign(new Error('getaddrinfo ENOTFOUND discord.com'), { code: 'ENOTFOUND' });
+    const { started, error } = await startWith(() => Promise.reject(new TypeError('fetch failed', { cause: lookup })));
+
+    expect(started).toBe(false);
+    expect(error).toBe(
+      'The bot did not start: it could not reach Discord (ENOTFOUND). Check the internet connection, then start it again.',
+    );
+  });
+
+  test('is not asked about with a text that cannot be a token, and the token gets the blame', async () => {
+    const request = vi.fn<WebRequest>();
+    const { started, error } = await startWith(request, 'the token’s place');
+
+    expect(started).toBe(false);
+    expect(error).toBe('The bot did not start: Discord rejected the token. Check DISCORD_API_KEY in .env.');
+    expect(request).not.toHaveBeenCalled();
   });
 
   test('a private one starts, after asking Discord about its own application', async () => {

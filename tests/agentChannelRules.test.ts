@@ -6,13 +6,13 @@ import { parseRoomMessages, parseRooms, type RoomMessage } from '../src/malachit
 import { serialQueue } from '../src/serialQueue';
 import { messageId } from './fakeMalachite';
 
-const AUDIENCE: Audience = { guildId: '1', botId: '2', viewers: ['3', '2'] };
+const AUDIENCE: Audience = { guildId: '1', botId: '2', users: ['3', '2'], roles: [], shutOut: ['4'] };
 const NOW = Date.UTC(2026, 5, 1);
 
 describe('who sees a private channel', () => {
   const wanted = privateOverwrites(AUDIENCE, PermissionFlagsBits.ManageChannels);
 
-  test('privateOverwrites shuts out @everyone and lets in the bot and the viewers, each once', () => {
+  test('privateOverwrites shuts out @everyone and lets in the bot and the people, each once', () => {
     expect(wanted.map(({ id, type }) => [id, type])).toEqual([
       ['1', 0],
       ['2', 1],
@@ -23,6 +23,30 @@ describe('who sees a private channel', () => {
   test('sameOverwrites ignores the order alone', () => {
     expect(sameOverwrites([...wanted].reverse(), wanted)).toBe(true);
     expect(sameOverwrites(wanted.slice(1), wanted)).toBe(false);
+  });
+
+  test('privateOverwrites lets roles in, and then keeps out by name who must not come in with one', () => {
+    const view = PermissionFlagsBits.ViewChannel;
+    const withRole = privateOverwrites({ ...AUDIENCE, roles: ['7'], shutOut: ['4', '2'] }, 0n);
+
+    expect(withRole.map(({ id, type, allow, deny }) => [id, type, !!(BigInt(allow) & view), BigInt(deny) === view])).toEqual([
+      ['1', 0, false, true],
+      ['2', 1, true, false],
+      ['3', 1, true, false],
+      ['7', 0, true, false],
+      ['4', 1, false, true],
+    ]);
+  });
+
+  test('openToOthers knows the roles that are let in, and misses whoever should be shut out of them', () => {
+    const audience = { ...AUDIENCE, roles: ['7'], shutOut: ['4', '2'] };
+    const withRole = privateOverwrites(audience, 0n);
+
+    expect(openToOthers(withRole, audience)).toBe(false);
+    expect(openToOthers(withRole, AUDIENCE)).toBe(true);
+    expect(openToOthers(withRole.filter(({ id }) => id !== '4'), audience)).toBe(true);
+    // Without the role nobody comes in who is not named.
+    expect(openToOthers(withRole.filter(({ id }) => id !== '4' && id !== '7'), audience)).toBe(false);
   });
 
   test('openToOthers finds whoever else is let in', () => {

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { hasProgram } from '../hasProgram';
 import type { DiscoveredTool, ToolArguments, ToolResult } from './client';
 import { Program } from './program';
 
@@ -12,6 +13,9 @@ import { Program } from './program';
 
 /** The name under which the model is given the shell. Malachite's tool of that name is withheld. */
 export const SHELL_TOOL = 'bash';
+
+/** The program that reads the command lines. */
+const BASH = '/bin/bash';
 
 /** What the model passes to {@link SHELL_TOOL}. A program cannot be given a NUL character. */
 const shellArgumentsSchema = z.strictObject({
@@ -31,22 +35,39 @@ export function readShellArguments(args: ToolArguments): string | undefined {
   return shellArgumentsSchema.safeParse(args).data?.command;
 }
 
-/** The shell as the model is offered it. */
-export const SHELL_DEFINITION: DiscoveredTool = {
-  name: SHELL_TOOL,
-  description: [
-    "Runs a command line with bash on the computer the bot runs on, as the owner's user and without a sandbox.",
-    'Every command waits until the owner presses a confirm button that shows it. `mlc`, `node`, `npm` and `git` are',
-    'on the PATH. It starts in the home folder, gets no input, is stopped after 60 seconds, and nothing it starts',
-    'keeps running. For how agents and channels stand, use `list_channels` or the `mlc` tool: they need no button.',
-  ].join(' '),
-  inputSchema: {
-    type: 'object',
-    properties: { command: { type: 'string', description: 'The command line, as bash reads it.' } },
-    required: ['command'],
-    additionalProperties: false,
-  },
-};
+/** The ways to Malachite that a bot has besides its shell. */
+export interface ShellNeighbours {
+  /** Whether it has the command line: `mlc` is then a program the shell finds and a tool of its own. */
+  readonly cli: boolean;
+  /** Whether it has the tools of Malachite. */
+  readonly malachite: boolean;
+}
+
+/**
+ * Describes the shell as the model is offered it.
+ *
+ * @param neighbours What else reaches Malachite: only what is there is named, so that the model does not try the rest.
+ * @returns The tool.
+ */
+export function shellDefinition({ cli, malachite }: ShellNeighbours): DiscoveredTool {
+  const programs = [...(cli ? ['`mlc`'] : []), '`node`', '`npm`'].join(', ');
+  const lookups = [...(malachite ? ['`list_channels`'] : []), ...(cli ? ['the `mlc` tool'] : [])].join(' or ');
+  return {
+    name: SHELL_TOOL,
+    description: [
+      "Runs a command line with bash on the computer the bot runs on, as the owner's user and without a sandbox.",
+      `Every command waits until the owner presses a confirm button that shows it. ${programs} and \`git\` are on the PATH.`,
+      'It starts in the home folder, gets no input, is stopped after 60 seconds, and nothing it starts keeps running.',
+      ...(lookups ? [`For how agents and channels stand, use ${lookups}: that needs no button.`] : []),
+    ].join(' '),
+    inputSchema: {
+      type: 'object',
+      properties: { command: { type: 'string', description: 'The command line, as bash reads it.' } },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  };
+}
 
 /** All that the shell takes over from the bot's environment: where things are and how text is written. */
 const KEPT: ReadonlySet<string> = new Set([
@@ -110,7 +131,7 @@ export class Shell {
     const { env, timeoutMs } = this.options;
     const profile = resolve(this.options.profilePath);
     const program = new Program({
-      command: '/bin/bash',
+      command: BASH,
       // `pipefail`: without it `failing | head` reports success.
       commandArgs: ['--noprofile', '--norc', '-o', 'pipefail', '-c', '--'],
       env,
@@ -127,9 +148,20 @@ export class Shell {
       },
       cwd: env.HOME ?? homedir(),
       ownGroup: true,
-      notStarted: 'Could not run `/bin/bash`.',
+      notStarted: `Could not run \`${BASH}\`.`,
       timeoutMs,
     });
     return program.run([command]);
   }
+}
+
+/**
+ * Gives the bot a shell when its computer has bash. A few have none, Windows above all, and there the model is not
+ * offered what could only fail.
+ *
+ * @param options Where `mlc` and the profile are.
+ * @returns The shell, or nothing.
+ */
+export function shellFor(options: ShellOptions): Shell | undefined {
+  return hasProgram(BASH, options.env) ? new Shell(options) : undefined;
 }

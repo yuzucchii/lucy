@@ -1,0 +1,18 @@
+# What must not get into the image or its build: secrets, people's data, and what the build makes itself.
+**/.env
+**/.env.*
+data
+profiles
+**/*.db
+**/*.db-shm
+**/*.db-wal
+SOUL.md
+SOUL.md.*
+bash_profile
+**/*.log
+.git
+.scratch
+**/node_modules
+dist
+src/generated
+commands.json

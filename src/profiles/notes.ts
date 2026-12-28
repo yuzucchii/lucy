@@ -1,3 +1,4 @@
+import { personName } from '../context/prompt/material';
 import { estimateTokens } from '../context/tokens';
 import type { Detail } from './detail';
 import type { ProfileStore } from './profileStore';
@@ -45,5 +46,5 @@ export async function profileNotes(
 }
 
 function describe(name: string, { category, text, date }: Detail): string {
-  return `${name} (${category}, ${date}): ${text}`;
+  return `${personName(name)} (${category}, ${date}): ${text}`;
 }

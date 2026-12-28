@@ -2,63 +2,48 @@ import {
   type ApiChannel,
   type ApiRole,
   type ApiUser,
-  apiUser,
   createMockBot,
+  type InspectedMessage,
   type MockBot,
-  mockWorld,
+  type ReactionView,
   Routes,
+  type UploadedFile,
   type WorldGuild,
 } from '@slipher/testing';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { UsingClient } from 'seyfert';
+import { type Command, type ContextMenuCommand, LogLevels, type UsingClient } from 'seyfert';
 import { z } from 'zod';
 import { createClient } from '../src/client';
-import AccessCommand from '../src/commands/access';
-import AgentsCommand from '../src/commands/agents';
-import AskCommand from '../src/commands/ask';
-import InitCommand from '../src/commands/init';
-import MlcCommand from '../src/commands/mlc';
-import ProfileCommand from '../src/commands/profile';
-import PushCommand from '../src/commands/push';
-import SoulCommand from '../src/commands/soul';
-import SpawnCommand from '../src/commands/spawn';
-import SpawnedCommand from '../src/commands/spawned';
-import ApprovalAnswer from '../src/components/approvalAnswer';
-import MalachiteConfirm from '../src/components/malachiteConfirm';
-import SoulEdit from '../src/components/soulEdit';
-import { DEFAULT_SOUL_PATH, DEFAULT_TOOL_REASONING_EFFORT, SKILLS_FOLDER, SOUL_EXAMPLE_FILE } from '../src/config';
-import botReady from '../src/events/botReady';
-import channelDelete from '../src/events/channelDelete';
-import guildCreate from '../src/events/guildCreate';
-import rawGuildCreate from '../src/events/rawGuildCreate';
-import messageCreate from '../src/events/messageCreate';
-import messageDelete from '../src/events/messageDelete';
-import messageDeleteBulk from '../src/events/messageDeleteBulk';
-import messageUpdate from '../src/events/messageUpdate';
-import threadDelete from '../src/events/threadDelete';
-import type { ChatMessage, Complete, CompletionOptions, ModelReply, ModelToolCall } from '../src/llm/gateway';
-import type { MlcCli } from '../src/malachite/cli';
-import type { Malachite } from '../src/malachite/client';
-import type { GitPush } from '../src/malachite/push';
-import type { Shell } from '../src/malachite/shell';
-import type { GrantableLevel } from '../src/models/allowedUser';
-import { EXTRACTION_INSTRUCTIONS } from '../src/profiles/learner';
+import {
+  DEFAULT_SOUL_PATH,
+  DEFAULT_TOOL_REASONING_EFFORT,
+  SKILLS_FOLDER,
+  SOUL_EXAMPLE_FILE,
+  SOULS_FOLDER,
+} from '../src/config';
+import { stopServices } from '../src/lifecycle';
+import type { Complete } from '../src/llm/gateway';
+import type { GrantableLevel } from '../src/models/accessEntry';
 import { createServices, type ServiceOptions, type Services } from '../src/services';
-import { id } from './helpers';
+import { thinkTool } from '../src/tools/think';
+import type { OwnTool } from '../src/tools/tool';
+import { type HandlerFolders, handlerFolders, handlerLoader } from './botHandlers';
+import { type FakeFile, type FakeFiles, fakeFiles, type SentFile } from './fakeFiles';
+import { type PostOptions, writtenMessage } from './fakeMessage';
+import { type FakeModel, fakeModel, type FakeRequest } from './fakeModel';
+import { type Person, person, type PersonOptions } from './fakePerson';
+import { ALICE, BOB, BOT, FakeServer, OWNER } from './fakeServer';
+import { readShown, type ShownMessage } from './shownMessage';
+import { UnderWay } from './underWay';
 
-/** The bot's user id. */
-export const BOT = '700000000000000001';
-/** A member without roles. */
-export const ALICE = apiUser({ id: '800000000000000001', username: 'alice' });
-/** A member of the staff. */
-export const BOB = apiUser({ id: '800000000000000002', username: 'bob' });
-/** The bot's owner: the Discord user id the bot under test is configured with. */
-export const OWNER = apiUser({ id: '800000000000000003', username: 'owner' });
-
-/** A member of the server who was never allowed to use the bot. */
-export const STRANGER = apiUser({ id: '800000000000000004', username: 'stranger' });
+export * from './fakeFiles';
+export * from './fakeMessage';
+export * from './fakeModel';
+export * from './fakePerson';
+export * from './fakeServer';
+export * from './shownMessage';
 
 /** Who besides the owner may use the bot unless a test says otherwise. */
 const MEMBERS: readonly (readonly [ApiUser, GrantableLevel])[] = [
@@ -66,16 +51,10 @@ const MEMBERS: readonly (readonly [ApiUser, GrantableLevel])[] = [
   [BOB, 'member'],
 ];
 
-/** What the model is given to read for details. */
-export const materialSchema = z.object({
-  already_noted: z.record(z.string(), z.array(z.string())),
-  messages: z.array(z.object({ message_id: z.string(), author_id: z.string(), text: z.string() })),
-});
+/** The model the bot under test asks when a question takes thinking. */
+export const DEEP_MODEL = 'fake/deep';
 
-/** The messages of one request for details. */
-export type Material = z.infer<typeof materialSchema>;
-
-/** What the bot posted through Discord's create message endpoint. */
+/** What the bot said in a message, as it told Discord. */
 const sentMessageSchema = z.object({
   content: z.string(),
   allowed_mentions: z.unknown(),
@@ -83,46 +62,11 @@ const sentMessageSchema = z.object({
   flags: z.number().optional(),
 });
 
-const VIEW_AND_HISTORY = String((1n << 10n) | (1n << 16n));
+/** What the bot said in a message. */
+export type SentMessage = z.infer<typeof sentMessageSchema>;
 
-/** A tool call the fake model is to make. */
-export interface FakeCall {
-  /** The tool. */
-  name: string;
-  /** Its arguments. */
-  args?: Record<string, unknown>;
-}
-
-/** One request the fake model was given. */
-export interface FakeRequest {
-  /** The conversation. */
-  messages: ChatMessage[];
-  /** The tools on offer and how to think. */
-  options: CompletionOptions | undefined;
-}
-
-/** A model that answers from its prompt, and what it was asked. */
-export interface FakeModel {
-  /** Every prompt the model was given, in order. */
-  prompts: string[];
-  /** The same, message by message, with what was offered. */
-  requests: FakeRequest[];
-  /**
-   * `wanted` is a text to look for and cite; `answer`, when set, is said instead. While `turns` holds any and tools
-   * are on offer, the model calls the tools of the next turn; after a result it repeats that result.
-   */
-  state: {
-    wanted: string;
-    answer: string;
-    turns: FakeCall[][];
-    /** The details the model finds in what it is given to read. */
-    note: (material: Material) => Record<string, unknown>[];
-  };
-  /** What the model was given to read for details, in order; these are not among `prompts` and `requests`. */
-  readings: Material[];
-  /** Stands in for the AI gateway. */
-  complete: Complete;
-}
+/** What is read of Discord's answer to a new message. */
+const createdSchema = z.object({ id: z.string() });
 
 /** Who does something, and where. */
 export interface Source {
@@ -134,22 +78,41 @@ export interface Source {
   channel: ApiChannel;
 }
 
-/** Who writes a test message, and where. */
-export interface PostOptions {
-  /** Alice when absent. */
-  author?: ApiUser;
-  /** The general channel when absent. */
-  channelId?: string;
-  /** The roles the author has for this message. */
-  roles?: string[];
-  /** Whether the message addresses the bot. */
-  mention?: boolean;
+/** What a test can set. Whatever is absent is as in a new installation, on a fake network. */
+export interface SetupOptions
+  extends Partial<Omit<ServiceOptions, 'model' | 'soul' | 'skillsPath' | 'ownerId' | 'databasePath'>> {
+  /** The database file; a new one when absent. `:memory:` cannot be started again. */
+  databasePath?: string;
+  /** The bot's owner, or undefined for none; {@link OWNER} when absent. */
+  ownerId?: string | undefined;
+  /** Another model than the fake, such as the gateway's own client on a fake network. */
+  complete?: Complete;
+  /** The folder of the ready-made personalities; that of the project when absent. */
+  presetsPath?: string;
+  /** Who is allowed besides the owner; {@link ALICE} and {@link BOB} as members when absent. */
+  allowed?: readonly (readonly [ApiUser, GrantableLevel])[];
+  /** `false`: options beyond their declared limits are passed on, to test what the bot does with them. */
+  validateOptions?: boolean;
+  /** Gives the bot a role with these permissions, besides what everyone may do. */
+  botPermissions?: bigint;
+  /** Commands and menus a test brings along, besides those in the folder. */
+  moreCommands?: readonly (new () => Command | ContextMenuCommand)[];
+  /** Other folders of commands, components or events than the bot's own. */
+  handlers?: Partial<HandlerFolders>;
+}
+
+/** What is new each time the bot starts. */
+interface RunningBot {
+  /** The bot under test and the mock's own ways to act on it. Another one after a restart. */
+  bot: MockBot;
+  /** The bot's client, with its services. Another one after a restart. */
+  client: UsingClient;
+  /** The bot's own services, to look into what it stored. Others after a restart. */
+  services: Services;
 }
 
 /** A fake server with the bot on it. */
-export interface TestWorld {
-  /** The bot under test and the ways to act on it. */
-  bot: MockBot;
+export interface TestWorld extends RunningBot {
   /** The one server. */
   guild: WorldGuild;
   /** A channel everyone can read. */
@@ -160,242 +123,243 @@ export interface TestWorld {
   staffRole: ApiRole;
   /** A private thread of the general channel. */
   privateThread: ApiChannel;
+  /** The people and channels of the server, and what changes about them while the bot runs. */
+  server: FakeServer;
   /** The fake model and what it was asked. */
   model: FakeModel;
-  /** Delivers a chat message to the bot and gives back its id. */
+  /**
+   * The names of Malachite's tools that the model was offered in a request, which are all but the bot's own: in the
+   * latest one when absent. Throws when the model was not asked.
+   */
+  malachiteTools: (request?: FakeRequest) => string[];
+  /**
+   * Has someone write a chat message and gives back its id once the bot is done with it. While the bot is stopped it
+   * hears nothing of it, and Discord keeps the message.
+   */
   post: (content: string, options?: PostOptions) => Promise<string>;
-  /** The messages the bot has sent. */
-  sent: () => z.infer<typeof sentMessageSchema>[];
+  /** Tells the bot of a message of its own, as Discord does with every message; the mock leaves that out. */
+  echo: (messageId: string) => Promise<void>;
+  /** Uploads a file, to be sent with a message or given to a command. The bot can fetch it. */
+  file: (file: FakeFile) => SentFile;
+  /** What the bot fetches files with: it gives those of {@link TestWorld.file} unless the test has set another. */
+  fetch: typeof fetch;
+  /** Lets a person use the bot: run commands, press buttons, choose, send forms and use menus. */
+  as: (user: ApiUser, options?: PersonOptions) => Person;
+  /**
+   * What the bot has said in channels since it was started last, message by message: with the text, buttons and pings of
+   * its last edit, and without those it has taken away. Answers to commands and buttons are not among them.
+   */
+  sent: () => SentMessage[];
+  /** The bot's messages in a channel as they stand now, but for those that only one person sees. */
+  shown: (channelId: string) => ShownMessage[];
+  /** The same for the bot's direct messages with a person. */
+  direct: (userId: string) => ShownMessage[];
+  /** The emoji the bot has on a message now. */
+  reactions: (messageId: string) => string[];
+  /** Has the bot do what it does once it is connected to Discord. A test that needs it says so. */
+  start: () => Promise<void>;
+  /**
+   * Stops the bot, once it is done with what people have begun, and starts it again, connected, on the same server and
+   * the same database. `bot`, `client` and `services` are new ones afterwards. What `meanwhile` does happens while the
+   * bot is stopped. An answer that is held and does not hear of the stop has to be released.
+   */
+  restart: (meanwhile?: () => void | Promise<void>) => Promise<void>;
+  /** Stops the bot for good, once it is done with what people have begun. */
+  close: () => Promise<void>;
   /** Where this world's personality files are. */
-  soulFiles: { path: string; examplePath: string };
-  /** The bot's client, with its services. */
-  client: UsingClient;
-  /** The bot's own services, to look into what it stored. */
-  services: Services;
+  soulFiles: ServiceOptions['soul'];
   /** The folder of this world's profiles. */
   profilesPath: string;
+  /** This world's database file. */
+  databasePath: string;
 }
 
-/** What the fake model says without calling a tool. */
-function said(content: string): ModelReply {
-  return { content, toolCalls: [], message: { role: 'assistant', content } };
-}
-
-/** A turn in which the fake model calls tools. */
-function calling(calls: readonly FakeCall[], turn: number): ModelReply {
-  const toolCalls = calls.map(
-    ({ name, args = {} }: FakeCall, i: number): ModelToolCall => ({
-      id: `call-${turn}-${i}`,
-      name,
-      arguments: JSON.stringify(args),
-    }),
-  );
-  return {
-    content: '',
-    toolCalls,
-    message: {
-      role: 'assistant',
-      content: '',
-      tool_calls: toolCalls.map(({ id: callId, name, arguments: input }: ModelToolCall) => ({
-        id: callId,
-        type: 'function',
-        function: { name, arguments: input },
-      })),
-    },
-  };
-}
-
-/** A fake model that cites the search result containing `wanted`, and calls the tools it is told to. */
-function fakeModel(): FakeModel {
-  const prompts: string[] = [];
-  const requests: FakeRequest[] = [];
-  const readings: Material[] = [];
-  const state: FakeModel['state'] = { wanted: '', answer: '', turns: [], note: () => [] };
-  const complete: Complete = async (messages: ChatMessage[], options?: CompletionOptions): Promise<ModelReply> => {
-    if (messages[0]?.content === EXTRACTION_INSTRUCTIONS) {
-      const material = materialSchema.parse(JSON.parse(messages.at(-1)?.content ?? ''));
-      readings.push(material);
-      return said(JSON.stringify({ details: state.note(material) }));
-    }
-    const prompt = messages.map((m: ChatMessage): string => m.content).join('\n');
-    prompts.push(prompt);
-    requests.push({ messages, options });
-    const turn = options?.tools && options.toolChoice !== 'none' ? state.turns.shift() : undefined;
-    if (turn) return calling(turn, requests.length);
-    if (state.answer) return said(state.answer);
-    const last = messages.at(-1);
-    if (last?.role === 'tool') return said(`The tools say: ${last.content}`);
-    const ref = new RegExp(`^\\[#(\\d+)\\] [^\\n]*${state.wanted}`, 'm').exec(prompt)?.[1];
-    return said(ref ? `Here it is:\n[[${ref}]]` : 'I did not find it.');
-  };
-  return { prompts, requests, readings, state, complete };
+/** A path in a new folder that is this test's own. */
+function ownPath(name: string): string {
+  return join(mkdtempSync(join(tmpdir(), 'lucy-')), name);
 }
 
 /**
- * The whole bot on a fake Discord, with a fake model.
+ * The whole bot on a fake Discord, with a fake model. Its commands, menus, components and events are those in their
+ * folders, as Seyfert finds them.
  *
- * @param options Malachite, the clock and another owner id than {@link OWNER}'s, or none, where a test needs them;
- *   who is allowed besides the owner ({@link ALICE} and {@link BOB} as members unless said), and where the data is.
- *   With `validateOptions: false` the fake Discord passes on options beyond their declared limits, to test what the
- *   bot does with them. `botPermissions` gives the bot a role with those, besides what everyone may do.
+ * @param options What is to be different from a new installation.
  * @returns The fake server, the bot and ways to act on them.
  */
-export async function setup(
-  options: {
-    malachite?: Malachite;
-    cli?: MlcCli;
-    push?: GitPush;
-    shell?: Shell;
-    /** Another model than the fake, such as the gateway's own client on a fake network. */
-    complete?: Complete;
-    now?: () => number;
-    ownerId?: string | undefined;
-    validateOptions?: boolean;
-    allowed?: readonly (readonly [ApiUser, GrantableLevel])[];
-    databasePath?: string;
-    profilesPath?: string;
-    profilesOn?: boolean;
-    relayMs?: number;
-    botPermissions?: bigint;
-    /** A Malachite agent that answers the owner in the model's place. */
-    replyAgent?: ServiceOptions['replyAgent'];
-  } = {},
-): Promise<TestWorld> {
-  const { validateOptions, allowed = MEMBERS, botPermissions, complete, ...serviceOptions } = options;
-  const world = mockWorld();
-  const botUser = world.botUser({ id: BOT, username: 'helper' });
-  const guild = world.registerGuild();
-  const general = world.registerChannel(guild.id, { name: 'general' });
-  const staffRole = world.registerRole(guild.id, { name: 'staff' });
-  const staff = world.registerChannel(guild.id, {
-    name: 'staff',
-    overwrites: [
-      { id: guild.id, type: 'role', deny: VIEW_AND_HISTORY },
-      { id: staffRole.id, type: 'role', allow: VIEW_AND_HISTORY },
-    ],
-  });
-  // The mock seeds no permissions for @everyone by itself.
-  world.registerRole(guild.id, { id: guild.id, name: '@everyone', permissions: VIEW_AND_HISTORY });
-  world.registerMember(guild.id, { user: ALICE });
-  world.registerMember(guild.id, { user: BOB, roles: [staffRole.id] });
-  world.registerMember(guild.id, { user: OWNER });
-  world.registerMember(guild.id, { user: STRANGER });
-  const botRoles =
-    botPermissions === undefined
-      ? []
-      : [world.registerRole(guild.id, { name: 'helper', permissions: String(botPermissions) }).id];
-  world.registerBotMember(guild.id, { roles: botRoles });
-  const privateThread = world.registerThread(general.id, { name: 'surprise', type: 12 });
-  world.registerThreadMember(privateThread.id, BOB.id);
-  // History from before the bot started, only reachable through the REST backfill.
-  world.registerMessage(general.id, {
-    id: id(1),
-    author: BOB,
-    content: 'The wifi password for the office is *correct-horse*',
-  });
-
-  const model = fakeModel();
-  const client = createClient();
-  // Never the project's own SOUL.md: each bot gets an empty directory and the shipped starter.
-  const soulFiles = {
-    path: join(mkdtempSync(join(tmpdir(), 'soul-')), DEFAULT_SOUL_PATH),
-    examplePath: resolve(__dirname, '..', SOUL_EXAMPLE_FILE),
-  };
-  const profilesPath = serviceOptions.profilesPath ?? join(mkdtempSync(join(tmpdir(), 'profiles-')), 'profiles');
-  const running = Object.assign(client, {
-    services: await createServices(client, {
-      databasePath: ':memory:',
-      soul: soulFiles,
-      skillsPath: resolve(__dirname, '..', SKILLS_FOLDER),
-      model: {
-        complete: complete ?? model.complete,
-        toolReasoningEffort: DEFAULT_TOOL_REASONING_EFFORT,
-      },
-      ownerId: OWNER.id,
-      ...serviceOptions,
-      profilesPath,
-    }),
-  });
-  // Without an owner there is nobody who could allow anyone.
-  const ownerId = 'ownerId' in serviceOptions ? serviceOptions.ownerId : OWNER.id;
-  if (ownerId !== undefined) {
-    for (const [user, level] of allowed) await running.services.access.add(ownerId, user.id, level);
-  }
-  const bot = await createMockBot({
+export async function setup(options: SetupOptions = {}): Promise<TestWorld> {
+  const {
     validateOptions,
-    client: running,
-    world,
-    botUser,
-    commands: [
-      AskCommand,
-      SpawnCommand,
-      SpawnedCommand,
-      InitCommand,
-      AgentsCommand,
-      SoulCommand,
-      MlcCommand,
-      PushCommand,
-      AccessCommand,
-      ProfileCommand,
-    ],
-    components: [ApprovalAnswer, MalachiteConfirm, SoulEdit],
-    events: [
-      botReady,
-      rawGuildCreate,
-      guildCreate,
-      messageCreate,
-      messageUpdate,
-      messageDelete,
-      messageDeleteBulk,
-      channelDelete,
-      threadDelete,
-    ],
-    onCommandError: 'throw',
-  });
+    allowed = MEMBERS,
+    botPermissions,
+    complete,
+    moreCommands = [],
+    presetsPath = resolve(__dirname, '..', SOULS_FOLDER),
+    handlers,
+    ...given
+  } = options;
+  const server = new FakeServer(botPermissions);
+  const model = fakeModel();
+  const files: FakeFiles = fakeFiles();
+  const underWay = new UnderWay();
+  const { fetch: network = files.fetch } = given;
+  const folders: HandlerFolders = { ...handlerFolders(), ...handlers };
+  const serviceOptions: ServiceOptions = {
+    databasePath: ownPath('bot.db'),
+    profilesPath: ownPath('profiles'),
+    // Never the project's own SOUL.md: each bot gets an empty directory and the shipped starter.
+    soul: {
+      path: ownPath(DEFAULT_SOUL_PATH),
+      examplePath: resolve(__dirname, '..', SOUL_EXAMPLE_FILE),
+      presetsPath,
+    },
+    skillsPath: resolve(__dirname, '..', SKILLS_FOLDER),
+    ownerId: OWNER.id,
+    timeZone: 'UTC',
+    ...given,
+    fetch: network,
+    model: {
+      complete: complete ?? model.complete,
+      toolReasoningEffort: DEFAULT_TOOL_REASONING_EFFORT,
+      deepModel: DEEP_MODEL,
+    },
+  };
 
-  let count = 100;
-  const post = async (
-    content: string,
-    { author = ALICE, channelId = general.id, roles = [], mention = false }: PostOptions = {},
-  ): Promise<string> => {
-    const messageId = id(++count);
-    await bot.emit('MESSAGE_CREATE', {
-      id: messageId,
-      channel_id: channelId,
-      guild_id: guild.id,
-      author,
-      member: { roles, joined_at: new Date(0).toISOString(), deaf: false, mute: false, flags: 0 },
-      content: mention ? `<@${BOT}> ${content}` : content,
-      mentions: mention ? [botUser] : [],
-      mention_roles: [],
-      mention_everyone: false,
-      attachments: [],
-      embeds: [],
-      timestamp: new Date(Date.UTC(2026, 0, 2) + count * 60_000).toISOString(),
-      edited_timestamp: null,
-      tts: false,
-      pinned: false,
-      type: 0,
+  /** Makes a bot on what the server and the database hold. */
+  const boot = async (): Promise<RunningBot> => {
+    const client = createClient();
+    const services = await createServices(client, serviceOptions);
+    const { world, botUser } = server.world();
+    const running = Object.assign(client, { services });
+    // Seyfert says of each folder that it has loaded it, which would hide what a test prints.
+    const { level } = client.logger;
+    client.logger.level = LogLevels.Warn;
+    const bot = await createMockBot({
+      validateOptions,
+      client: running,
+      world,
+      botUser,
+      commands: [...moreCommands],
+      commandsDir: folders.commands,
+      componentsDir: folders.components,
+      eventsDir: folders.events,
+      loadModule: handlerLoader(folders),
+      storeUpload: ({ filename, contentType, data }: UploadedFile): string =>
+        files.put({ name: filename, contentType, data: new Uint8Array(data) }).url,
+      onCommandError: 'throw',
     });
-    return messageId;
+    // The mock would otherwise load a command only once somebody runs it.
+    await bot.commandSchemas();
+    client.logger.level = level;
+    await server.attach(bot);
+    return { bot, client: running, services };
   };
-  const sent = (): z.infer<typeof sentMessageSchema>[] =>
-    bot.restCalls(Routes.createMessage).map((call: { body?: unknown }) => sentMessageSchema.parse(call.body));
 
-  const { services } = running;
-  return {
-    bot,
-    client: running,
-    guild,
-    general,
-    staff,
-    staffRole,
-    privateThread,
-    model,
-    post,
-    sent,
-    soulFiles,
-    services,
-    profilesPath,
+  const first = await boot();
+  const { ownerId, databasePath, profilesPath } = serviceOptions;
+  // Without an owner there is nobody who could allow anyone.
+  if (ownerId !== undefined) {
+    for (const [user, level] of allowed) {
+      await first.services.access.save(ownerId, { kind: 'user', id: user.id }, { level });
+    }
+  }
+
+  const post = async (content: string, posted: PostOptions = {}): Promise<string> => {
+    const { message, member } = writtenMessage(server, content, posted);
+    await underWay.add(`a message of ${message.author.username}`, server.write(message, member));
+    return message.id;
   };
+
+  const echo = async (messageId: string): Promise<void> => {
+    const message = server.message(messageId);
+    const { guild_id: guildId } = server.channel(message.channel_id);
+    // The mock has the message already, so it is only told to the bot.
+    await server.running().emit('MESSAGE_CREATE', { ...message, guild_id: guildId }, { updateCache: false });
+  };
+
+  const malachiteTools = (request: FakeRequest | undefined = model.requests.at(-1)): string[] => {
+    if (!request) throw new Error('The model was not asked.');
+    const { messages, web, reminders } = world.services.ownTools;
+    const own = [thinkTool, ...messages, ...web, ...reminders].map(({ definition }: OwnTool): string => definition.name);
+    return (request.options?.tools ?? []).flatMap(({ name }: { name: string }) => (own.includes(name) ? [] : [name]));
+  };
+
+  const shown = (channelId: string): ShownMessage[] =>
+    world.bot
+      .inspectChannel(server.channel(channelId).id)
+      .messages.filter(
+        ({ payload, visibility, deleted }: InspectedMessage): boolean =>
+          payload.author.id === BOT && visibility === 'public' && !deleted,
+      )
+      .map(({ payload }: InspectedMessage): ShownMessage => readShown(payload));
+
+  const sent = (): SentMessage[] => {
+    const { bot } = world;
+    const said = new Map<string, SentMessage>();
+    for (const { body, response, error } of bot.restCalls(Routes.createMessage)) {
+      // One that Discord refused is nowhere; one that is still on its way is not there yet.
+      const { data: created } = createdSchema.safeParse(response);
+      if (error === undefined && created) said.set(created.id, sentMessageSchema.parse(body));
+    }
+    for (const { body, params, error } of bot.restCalls(Routes.editMessage)) {
+      const before = said.get(params.messageId);
+      if (error === undefined && before) said.set(params.messageId, { ...before, ...sentMessageSchema.partial().parse(body) });
+    }
+    for (const { params, error } of bot.restCalls(Routes.deleteMessage)) {
+      if (error === undefined) said.delete(params.messageId);
+    }
+    return [...said.values()];
+  };
+
+  const start = async (): Promise<void> => {
+    await world.bot.emit('botReady', { username: 'helper' });
+  };
+
+  /** Stops the bot as the program does, and lets everything end that still runs. */
+  const stop = async (): Promise<void> => {
+    await stopServices(world.services);
+    await underWay.settle();
+  };
+
+  const world: TestWorld = {
+    ...first,
+    guild: server.guild,
+    general: server.general,
+    staff: server.staff,
+    staffRole: server.staffRole,
+    privateThread: server.privateThread,
+    server,
+    model,
+    malachiteTools,
+    post,
+    echo: (messageId: string): Promise<void> => underWay.add(`the message ${messageId}`, echo(messageId)),
+    file: files.put,
+    fetch: network,
+    as: (user: ApiUser, how?: PersonOptions): Person => person(server, underWay, user, how),
+    sent,
+    shown,
+    direct: (userId: string): ShownMessage[] => shown(server.directChannel(userId)),
+    reactions: (messageId: string): string[] =>
+      world.bot.world.all
+        .reaction({ messageId })
+        .filter(({ me }: ReactionView): boolean => me)
+        .map(({ emoji }: ReactionView): string => emoji),
+    start,
+    restart: async (meanwhile: () => void | Promise<void> = (): void => undefined): Promise<void> => {
+      if (databasePath === ':memory:') throw new Error('A database in memory is gone once the bot stops.');
+      await stop();
+      server.detach();
+      await world.bot.close();
+      await meanwhile();
+      Object.assign(world, await boot());
+      await start();
+    },
+    close: async (): Promise<void> => {
+      await stop();
+      await world.bot.close();
+    },
+    soulFiles: serviceOptions.soul,
+    profilesPath,
+    databasePath,
+  };
+  return world;
 }

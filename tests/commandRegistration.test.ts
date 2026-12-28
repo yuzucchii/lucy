@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import * as commands from '../src/commands';
+import * as components from '../src/components';
+import { type Handler, handlersIn } from './botHandlers';
 import { setup, type TestWorld } from './fakeDiscord';
 
 const HOME = '650000000000000001';
@@ -18,8 +20,12 @@ const ALL: string[] = Object.values(commands)
 
 const COMMANDS_ROUTE = /\/applications\/[^/]+(?:\/guilds\/(\d+))?\/commands$/;
 
-const bodySchema = z.array(z.looseObject({ name: z.string(), description: z.string() }));
+const bodySchema = z.array(z.looseObject({ name: z.string(), description: z.string(), type: z.number().default(1) }));
 type Uploaded = z.infer<typeof bodySchema>;
+
+/** The ids the fake Discord gives: the server's own number, then one for each command. */
+const withIds = (guildId: string, uploaded: Uploaded): Uploaded =>
+  uploaded.map((command, i) => ({ ...command, id: `${guildId.slice(-1)}${String(i).padStart(3, '0')}` }));
 
 /** What the fake Discord holds as registered, and every upload it was sent. */
 interface Registry {
@@ -32,6 +38,23 @@ interface Registry {
   /** Makes the upload to a server fail with what Discord answers. */
   refuse: Map<string, Parameters<typeof apiError>[0]>;
 }
+
+describe('the index of a folder', () => {
+  const classesOf = (handlers: readonly Handler[]): unknown[] => handlers.map(({ handler }) => handler);
+
+  test.each([
+    ['commands', commands],
+    ['components', components],
+  ] as const)('of %s names what each of its files gives to Seyfert, once', async (kind, named) => {
+    const found = await handlersIn(kind);
+    const listed: unknown[] = Object.values(named);
+
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.filter(({ handler }) => !listed.includes(handler)).map(({ path }) => path)).toEqual([]);
+    expect(listed.filter((one) => !classesOf(found).includes(one))).toEqual([]);
+    expect(new Set(listed).size).toBe(listed.length);
+  });
+});
 
 describe('slash command registration', () => {
   let databasePath: string;
@@ -54,8 +77,8 @@ describe('slash command registration', () => {
       const body = bodySchema.parse(pending.body);
       registry.uploads.push(where);
       if (where === 'global') registry.global = body;
-      else registry.guilds.set(where, body);
-      return body;
+      else registry.guilds.set(where, withIds(where, body));
+      return registry.guilds.get(where) ?? body;
     });
   };
   const stop = async (): Promise<void> => {
@@ -76,7 +99,8 @@ describe('slash command registration', () => {
   ): Promise<void> => {
     await world.bot.emit(event, { id: guildId, name: 'Home', joined_at: joinedAt, channels: [], roles: [] });
   };
-  const names = (uploaded: Uploaded | undefined): string[] => (uploaded ?? []).map((command) => command.name);
+  /** In the order of {@link ALL}: in which order they are uploaded does not matter. */
+  const names = (uploaded: Uploaded | undefined): string[] => (uploaded ?? []).map((command) => command.name).sort();
 
   beforeEach(async () => {
     databasePath = join(mkdtempSync(join(tmpdir(), 'register-')), 'bot.db');
@@ -95,7 +119,7 @@ describe('slash command registration', () => {
     expect(names(registry.guilds.get(HOME))).toEqual(ALL);
     expect(names(registry.guilds.get(OTHER))).toEqual(ALL);
     expect(registry.uploads).toEqual([HOME, OTHER]);
-    expect(said).toHaveBeenCalledWith(expect.stringMatching(`Registered in server "Home" \\(${HOME}\\): /access .*/init`));
+    expect(said).toHaveBeenCalledWith(expect.stringMatching(`Registered in server "Home" \\(${HOME}\\): /access, .*/init, `));
   });
 
   test('gives a server joined later the commands', async () => {
@@ -126,7 +150,75 @@ describe('slash command registration', () => {
 
     await server('RAW_GUILD_CREATE', HOME);
 
-    expect(said).toHaveBeenCalledWith(`Already registered in server "Home" (${HOME}): /${ALL.join(' /')}`);
+    const start = `Already registered in server "Home" (${HOME}): `;
+    const line = said.mock.calls.map(([text]) => String(text)).find((text) => text.startsWith(start));
+    const listed = line?.slice(start.length).split(', ') ?? [];
+    expect(listed.map((name) => name.replace(/^\//, '')).sort()).toEqual(ALL);
+    // What is typed has a slash, and an entry of a menu has none.
+    expect(listed).toEqual(expect.arrayContaining(['/ask', '/remind', 'Remind me', 'Manage access']));
+  });
+
+  describe('how a command is shown', () => {
+    const idOf = (guildId: string, name: string, type: number = 1): unknown =>
+      registry.guilds.get(guildId)?.find((command) => command.name === name && command.type === type)?.id;
+    const mention = (guildId: string | undefined, command: string): string =>
+      world.services.registrar.mention(guildId, command);
+
+    test('is as its plain name until the server has it, and outside of a server', async () => {
+      expect(mention(HOME, 'remind me')).toBe('/remind me');
+
+      await server('RAW_GUILD_CREATE', HOME);
+
+      expect(mention(OTHER, 'remind me')).toBe('/remind me');
+      expect(mention(undefined, 'remind me')).toBe('/remind me');
+    });
+
+    test('is so that it can be clicked, with the id it has in that server', async () => {
+      await server('RAW_GUILD_CREATE', HOME);
+      await server('RAW_GUILD_CREATE', OTHER);
+
+      expect(mention(HOME, 'remind me')).toBe(`</remind me:${String(idOf(HOME, 'remind'))}>`);
+      expect(mention(OTHER, 'ask')).toBe(`</ask:${String(idOf(OTHER, 'ask'))}>`);
+      expect(idOf(HOME, 'ask')).not.toBe(idOf(OTHER, 'ask'));
+    });
+
+    test('is so too after a start at which nothing had to be uploaded, without another request', async () => {
+      await server('RAW_GUILD_CREATE', HOME);
+      await restart();
+      const asked: string[] = [];
+      world.bot.rest.intercept('GET', COMMANDS_ROUTE, (pending) => {
+        asked.push(pending.route);
+        return registry.guilds.get(scope(pending.route)) ?? [];
+      });
+
+      await server('RAW_GUILD_CREATE', HOME);
+
+      expect(mention(HOME, 'soul view')).toBe(`</soul view:${String(idOf(HOME, 'soul'))}>`);
+      expect(asked).toHaveLength(1);
+      expect(registry.uploads).toEqual([HOME]);
+    });
+
+    test('never has the id of an entry of a menu, which cannot be typed', async () => {
+      await server('RAW_GUILD_CREATE', HOME);
+
+      expect(idOf(HOME, 'Translate', 3)).toBeDefined();
+      expect(mention(HOME, 'Translate')).toBe('/Translate');
+    });
+
+    test('is its plain name when Discord gave no ids, which the log says and which loses no command', async () => {
+      const warned = vi.spyOn(world.client.logger, 'warn');
+      world.bot.rest.intercept('PUT', COMMANDS_ROUTE, (pending) => {
+        registry.uploads.push(scope(pending.route));
+        return [{ name: 'ask' }];
+      });
+
+      await server('RAW_GUILD_CREATE', HOME);
+      await server('GUILD_CREATE', OTHER);
+
+      expect(registry.uploads).toEqual([HOME, OTHER]);
+      expect(mention(HOME, 'ask')).toBe('/ask');
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining(`the ids of the commands in server ${HOME}`));
+    });
   });
 
   test('registers again when Discord no longer has what was sent', async () => {
@@ -169,8 +261,8 @@ describe('slash command registration', () => {
 
   test('removes the global copies an earlier version registered', async () => {
     registry.global = [
-      { name: 'ask', description: 'Ask' },
-      { name: 'soul', description: 'Soul' },
+      { name: 'ask', description: 'Ask', type: 1 },
+      { name: 'soul', description: 'Soul', type: 1 },
     ];
     await server('RAW_GUILD_CREATE', HOME);
 
@@ -199,7 +291,7 @@ describe('slash command registration', () => {
   });
 
   test('says so when the global copies cannot be removed', async () => {
-    registry.global = [{ name: 'ask', description: 'Ask' }];
+    registry.global = [{ name: 'ask', description: 'Ask', type: 1 }];
     registry.refuse.set('global', DiscordErrors.MissingAccess);
     const logged = vi.spyOn(world.client.logger, 'error');
 

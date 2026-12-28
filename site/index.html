@@ -1,0 +1,888 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lucy, a bot of your own for Discord</title>
+<meta name="description" content="Lucy finds what was said in your Discord server, tells you what you missed and reminds you in time. She runs on your own computer and answers only the people you let in.">
+<!-- Nothing is loaded from anywhere, and the browser holds the page to it. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#08291F">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Somebody said it. Lucy finds it.">
+<meta property="og:description" content="A bot of your own for your Discord server. You run it yourself, and it answers only the people you let in.">
+<!-- .github/workflows/site.yml puts the picture beside the published page and writes its whole address here. -->
+<meta property="og:image" content="../assets/social.png">
+<meta property="og:image:alt" content="Lucy, a small smiling flame among the green rings of a malachite, and her name in round letters">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='76 66 360 360'%3E%3Cpath fill='%23FFB938' d='M256 410C182 410 126 358 126 288C126 222 178 194 210 148C226 124 232 98 258 82C267 77 275 83 274 92C271 118 289 138 312 162C350 201 386 232 386 288C386 358 330 410 256 410Z'/%3E%3Cpath fill='%23FFE7A3' d='M256 394C202 394 160 354 160 304C160 258 196 236 222 204C234 189 240 172 254 160C261 154 269 159 269 167C269 186 282 202 298 220C324 248 352 266 352 304C352 354 310 394 256 394Z'/%3E%3Cg fill='%232B2110'%3E%3Cellipse cx='212' cy='298' rx='18' ry='25'/%3E%3Cellipse cx='300' cy='298' rx='18' ry='25'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+/* The page is a cut through a malachite: its layers are the layers of a chat, and in each of them one line is lit. */
+:root {
+  color-scheme: light dark;
+  --amber: #FFB938;
+  --honey: #FFD36B;
+  --cream: #FFF6DE;
+  --ink: #2B2110;
+  --mint: #2EE6A6;
+  /* The stone, from its darkest layer to its brightest. */
+  --s0: #08291F;
+  --s1: #0B3D2E;
+  --s2: #0F4A38;
+  --s3: #14604A;
+  --s4: #1B7A57;
+  /* The edge of a slab, where the page around it is as dark as it is. */
+  --rim: 0 0 0 0 transparent;
+  /* The light sections. */
+  --page: #FFF6DE;
+  --page-text: #0B2F24;
+  --page-soft: #44584C;
+  --page-link: #0C5640;
+  --page-hair: rgb(11 61 46 / .2);
+  --page-pill: rgb(11 61 46 / .09);
+  --round: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Segoe UI", system-ui, sans-serif;
+  --plain: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --side: clamp(1.25rem, 5vw, 4rem);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --s0: #051C15;
+    --rim: 0 0 0 1px rgb(255 246 222 / .1);
+    --page: #08291F;
+    --page-text: #FFF6DE;
+    --page-soft: #BCD2C4;
+    --page-link: #FFD36B;
+    --page-hair: rgb(255 246 222 / .18);
+    --page-pill: rgb(255 246 222 / .11);
+  }
+}
+
+*, ::before, ::after { box-sizing: border-box; margin: 0; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { background: var(--s0); color: var(--cream); font: 400 1.0625rem/1.55 var(--plain); }
+@media (max-width: 40rem) { body { font-size: 1rem; line-height: 1.5; } }
+svg { display: block; flex: none; }
+ul, ol { padding: 0; list-style: none; }
+h1, h2, h3 { font-family: var(--round); font-synthesis: none; }
+h1, h2, h3, dt { text-wrap: balance; }
+h2 { font-size: clamp(2rem, 1.2rem + 3vw, 3.4rem); font-weight: 800; line-height: 1.06; letter-spacing: -.022em; }
+h3 { font-size: clamp(1.3rem, 1.1rem + .7vw, 1.6rem); font-weight: 750; line-height: 1.2; letter-spacing: -.01em; }
+p, dd, blockquote { text-wrap: pretty; }
+code, pre { font-family: var(--mono); font-size: .9em; }
+code { padding: .1em .36em .15em; border-radius: .42em; background: var(--pill); -webkit-box-decoration-break: clone; box-decoration-break: clone; white-space: nowrap; }
+/* A long command breaks between its options only. */
+.long { white-space: normal; }
+.long span { white-space: nowrap; }
+pre code, .typed code { padding: 0; background: none; }
+pre code { white-space: inherit; }
+a { color: var(--link); text-underline-offset: .18em; text-decoration-thickness: .08em; }
+a:hover { text-decoration-thickness: .16em; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+/* Where the first link of the page leads. It takes the focus so that Tab goes on from there, but there is nothing to press. */
+main:focus-visible { outline: none; }
+
+.stone, .slab { --link: var(--honey); --soft: #BCD2C4; --hair: rgb(255 246 222 / .18); --pill: rgb(255 246 222 / .11); --focus: var(--mint); color: var(--cream); }
+.stone { background: var(--here); }
+.page { --here: var(--page); --link: var(--page-link); --soft: var(--page-soft); --hair: var(--page-hair); --pill: var(--page-pill); --focus: var(--page-link); background: var(--page); color: var(--page-text); }
+.deep { --here: var(--s0); }
+.mid { --here: var(--s1); }
+.in { width: min(100% - 2 * var(--side), 73rem); margin-inline: auto; }
+.band { padding-block: clamp(1.6rem, 3.4vw, 3rem) clamp(2.6rem, 5.4vw, 4.8rem); scroll-margin-top: 1rem; }
+.lead { max-width: 38rem; margin-top: 1rem; font-size: clamp(1.0625rem, .98rem + .4vw, 1.25rem); line-height: 1.5; text-wrap: balance; }
+.small { color: var(--soft); font-size: .9375rem; line-height: 1.5; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; z-index: 9; top: -6rem; left: var(--side); padding: .7rem 1.1rem; border-radius: 0 0 .8rem .8rem; background: var(--cream); color: var(--ink); }
+.skip:focus { top: 0; }
+
+.button { display: inline-block; padding: .85rem 1.6rem .9rem; border-radius: 1.7rem 1.7rem 1.7rem .5rem; background: var(--amber); color: var(--ink); font: 750 1.125rem/1.2 var(--round); font-synthesis: none; text-decoration: none; box-shadow: 0 0 2.6rem rgb(255 185 56 / .32); }
+.button:hover { background: var(--honey); }
+
+/* The layers between two sections. The drawing repeats sideways, so it is as wide as any window. It goes on below its
+   box, and the box ends in the colour of what follows: so there is no line where the next section begins. */
+.cut { overflow: hidden; overflow: clip; background: linear-gradient(var(--from, transparent) 50%, var(--to) 50%); }
+.cut svg { width: 100%; height: clamp(4.7rem, 8.4vw, 7.6rem); overflow: visible; }
+.first .cut svg { height: clamp(6.4rem, 13vw, 10.8rem); }
+.down { --to: var(--page); --b1: var(--s1); --b2: var(--s3); --b3: var(--s2); --b4: var(--s3); --b5: var(--s4); --m1: #2A8B66; --m2: #1B7A57; }
+.up { --from: var(--page); --b1: var(--s4); --b2: var(--s3); --b3: var(--s2); --b4: var(--s3); --b5: var(--s2); --m1: #2A8B66; --m2: #1B7A57; }
+
+/* The top of the page. */
+.top { position: absolute; z-index: 1; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 1rem 2rem; padding-block: 1.3rem; background: none; }
+.brand { display: flex; align-items: center; gap: .5rem; }
+.brand svg:first-child { width: 2.3rem; height: 2.75rem; }
+.brand svg:last-child { width: 4.2rem; height: 2.15rem; margin-top: .3rem; color: var(--cream); }
+.top ul { display: flex; gap: .4rem 1.7rem; }
+.top a { color: var(--cream); text-decoration-color: transparent; }
+.top a:hover { text-decoration-color: var(--amber); }
+.first { --soft: #CFE1D7; position: relative; isolation: isolate; overflow: hidden; overflow: clip; }
+/* A little dusk over the rings, so that the links at the top can be read on them. */
+.first::after { content: ""; position: absolute; z-index: -1; inset: 0 0 auto; height: 8.5rem; background: linear-gradient(rgb(8 41 31 / .86), rgb(8 41 31 / .7) 50%, transparent); }
+.hero { display: grid; gap: 5rem clamp(2rem, 5vw, 5rem); padding-block: clamp(6.4rem, 11vw, 9rem) clamp(1.5rem, 3vw, 2.5rem); }
+h1 { font-size: clamp(3.1rem, 1.55rem + 7vw, 5.9rem); font-weight: 800; line-height: .98; letter-spacing: -.028em; }
+h1 span { display: block; }
+h1 em { color: var(--honey); font-style: normal; }
+.pitch .lead { margin-top: clamp(1.1rem, 2vw, 1.7rem); }
+.pitch .button { margin-top: clamp(1.4rem, 2.4vw, 2rem); }
+.pitch .small { max-width: 30rem; margin-top: 1rem; }
+.light { position: relative; width: var(--flame); height: calc(var(--flame) * 1.19); }
+.light svg { position: absolute; }
+.light .rings { z-index: -1; top: 58%; left: 50%; width: calc(var(--flame) * 18.6); height: calc(var(--flame) * 18.6); translate: -50% -50%; }
+.light .flame { inset: 0; width: 100%; height: 100%; }
+
+@media (min-width: 60rem) {
+  .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr); align-items: center; }
+}
+@media (max-width: 59.99rem) {
+  .top li:not(:last-child) { display: none; }
+}
+
+/* Conversations. People speak in the dark; what Lucy says is lit. */
+.talk { --flame: clamp(5.4rem, 9vw, 8.6rem); position: relative; display: grid; gap: .8rem; }
+.say { justify-self: start; max-width: 32rem; }
+.say > b { display: block; margin: 0 0 .2rem .9rem; color: #A9D9C3; font: 650 .875rem/1.3 var(--round); }
+.say i { font-style: normal; font-weight: 400; }
+.words { width: fit-content; padding: .6rem 1rem .65rem; border-radius: 1.25rem 1.25rem 1.25rem .35rem; background: rgb(18 82 63 / .92); color: var(--cream); line-height: 1.45; overflow-wrap: break-word; }
+.lucy > .words { padding: .8rem 1.1rem .95rem; background: var(--cream); color: var(--ink); box-shadow: 0 0 3.2rem rgb(255 185 56 / .26); }
+.lucy > b { color: var(--honey); }
+.words > * + * { margin-top: .55rem; }
+.at { color: var(--mint); font-weight: 600; }
+.lucy .at { color: #0B5A41; }
+.found { padding: .1rem 0 .1rem .85rem; border-left: 4px solid var(--amber); }
+.found .from { color: #5E5136; font-size: .875rem; }
+.found .from strong { color: var(--ink); }
+.jump { color: #0B5A41; font-size: .875rem; font-weight: 650; white-space: nowrap; }
+.jump::before { content: "↗ "; content: "↗ " / ""; }
+.fine { color: #5E5136; font-size: .875rem; }
+.keys { display: flex; flex-wrap: wrap; gap: .4rem; }
+.keys span { padding: .28rem .75rem .32rem; border-radius: .8rem .8rem .8rem .25rem; background: #EADFBF; font-size: .875rem; font-weight: 600; }
+.keys .yes { background: #1B7A57; color: #fff; }
+.keys .no { background: #A33B2B; color: #fff; }
+.opening { grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 1.3rem; }
+/* Beside the light the names would not be readable without a ground of their own. */
+.opening .say > b { width: fit-content; margin: 0 0 .25rem .35rem; padding: .1rem .55rem .16rem; border-radius: .8rem .8rem .8rem .2rem; background: rgb(8 41 31 / .8); }
+.opening .say:not(:nth-child(2)) { grid-column: 1 / -1; }
+.opening .say:nth-child(2) { align-self: end; margin-bottom: .6rem; }
+.opening .say:nth-child(4) { justify-self: end; }
+.opening figcaption { grid-column: 1 / -1; margin-top: .2rem; color: var(--soft); font-size: .875rem; }
+
+/* A slab: a polished piece of the stone, each with a cut of its own. */
+.slab { --at: 100% 0%; box-shadow: var(--rim); padding: clamp(1.1rem, 2.6vw, 1.7rem); border-radius: 2.1rem 1.7rem 2.3rem 1.5rem / 1.8rem 2.3rem 1.7rem 2rem; background: radial-gradient(130% 150% at var(--at), var(--s3) 11%, var(--s2) calc(11% + 1px) 21%, var(--s3) calc(21% + 1px) 23%, var(--s2) calc(23% + 1px) 34%, var(--s1) calc(34% + 1px) 52%, var(--s2) calc(52% + 1px) 57%, var(--s1) calc(57% + 1px) 78%, #0A3528 calc(78% + 1px)); }
+
+/* What it does. */
+.find { display: grid; gap: 1.5rem 3.5rem; margin-top: clamp(1.7rem, 3.4vw, 2.8rem); padding: clamp(1.1rem, 3.6vw, 2.8rem); }
+.find h3 { font-size: clamp(1.45rem, 1.15rem + 1.3vw, 2.1rem); }
+.find > div > p { margin-top: .6rem; }
+.pile { display: grid; gap: clamp(2.3rem, 4vw, 3.4rem) clamp(2.5rem, 5vw, 5rem); margin-top: clamp(2.3rem, 4vw, 3.4rem); }
+.pile > div { display: grid; gap: inherit; align-content: start; }
+.thing > p { max-width: 34rem; margin-top: .45rem; }
+.thing > .small { margin-top: .3rem; }
+.thing .slab { margin-top: 1rem; }
+@media (min-width: 56rem) {
+  .find { grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); align-items: center; }
+  .pile { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .pile > div:last-child { margin-top: 5.5rem; }
+}
+.typed { width: fit-content; max-width: 100%; padding: .45rem .9rem; border-radius: .8rem; background: rgb(5 28 21 / .72); color: var(--cream); font-size: .9375rem; }
+.news li + li { margin-top: .45rem; }
+.note { max-width: 23rem; padding: 1rem 1.25rem 1.15rem; rotate: -1.2deg; border-radius: .3rem 1.1rem .4rem 1rem; background: var(--honey); color: var(--ink); line-height: 1.45; }
+.note strong { display: block; font-family: var(--round); font-size: 1.125rem; }
+.later { display: flex; align-items: center; gap: .8rem; color: #BCD2C4; font-size: .875rem; }
+.later::before, .later::after { content: ""; flex: 1; height: 5px; border-radius: 3px; background: repeating-linear-gradient(90deg, #2A8B66 0 2.4rem, transparent 2.4rem 2.9rem); }
+.shot { width: min(100%, 15rem); height: auto; border-radius: .8rem; }
+.voice { display: flex; align-items: center; gap: .7rem; }
+.voice svg { width: 9.6rem; height: 2rem; }
+.apps { margin-top: clamp(2.3rem, 4vw, 3.4rem); padding: clamp(1.1rem, 2.8vw, 2.1rem); }
+.apps > p { margin-top: .3rem; }
+.menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr)); margin-top: 1rem; padding: .5rem; border-radius: 1.25rem; background: rgb(5 28 21 / .72); }
+.menu li { padding: .6rem .9rem .65rem; border-radius: .85rem; line-height: 1.4; text-wrap: balance; }
+.menu li:first-child { background: rgb(27 122 87 / .55); }
+.menu strong { display: block; font-family: var(--round); font-weight: 700; }
+.menu span { color: #C9DCCF; font-size: .9375rem; }
+
+/* Its characters. */
+.greeting { display: grid; gap: 1.2rem 2rem; }
+.greeting .words { font: 600 clamp(1.25rem, 3vw, 2.3rem)/1.3 var(--round); font-synthesis: none; }
+@media (min-width: 60rem) {
+  .greeting { grid-template-columns: minmax(0, 38rem) 1fr; align-items: end; }
+  .greeting .say { justify-self: center; }
+  .greeting .words { padding: .45em .95em .55em; border-radius: 1.7rem 1.7rem 1.7rem .5rem; }
+}
+.cast { display: grid; gap: 1.5rem 2.6rem; margin-top: clamp(1.3rem, 3vw, 2.4rem); }
+.cast li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 1.1rem; align-items: end; }
+.cast svg { width: clamp(5.2rem, 9vw, 7.4rem); height: auto; }
+.cast h3 { font-size: 1.0625rem; }
+.quote { width: fit-content; margin-top: .4rem; padding: .7rem 1.05rem .8rem; border-radius: 1.25rem 1.25rem 1.25rem .35rem; background: var(--cream); color: var(--ink); line-height: 1.42; }
+.sounds-starter { font-family: var(--round); }
+.sounds-butler { font-family: ui-serif, "New York", Georgia, serif; font-style: italic; }
+.sounds-coach { font-family: var(--round); font-weight: 750; font-synthesis: none; }
+.sounds-engineer { font-family: var(--mono); font-size: .9375rem; }
+.sounds-owl { font-weight: 300; letter-spacing: .02em; }
+@media (min-width: 46rem) { .cast { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 68rem) { .cast { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.exam { display: grid; gap: 1.1rem 2.2rem; margin-top: clamp(1.9rem, 3.6vw, 3rem); padding-top: clamp(1.5rem, 2.6vw, 2.1rem); border-top: 1px solid var(--hair); }
+.exam figure { padding-left: 1rem; border-left: 4px solid var(--amber); line-height: 1.5; }
+.exam figcaption { margin-top: .4rem; color: var(--soft); font: 650 .9375rem/1.4 var(--round); }
+@media (min-width: 56rem) { .exam { grid-template-columns: repeat(3, minmax(0, 1fr)); } .exam > h3 { grid-column: 1 / -1; } }
+
+/* Who may use it: a slice of the stone, with the owner at its light. */
+.levels { display: grid; gap: 1rem 3.5rem; align-items: center; margin-top: clamp(1.6rem, 3vw, 2.4rem); }
+.levels > svg { width: 13rem; height: auto; margin-inline: auto; overflow: visible; }
+.levels .lines { display: none; }
+.levels li { padding-block: .7rem; }
+.levels li + li { border-top: 1px solid var(--hair); }
+.levels li p { max-width: 36rem; margin-top: .2rem; }
+/* Without room for the lines, a dot in the colour of its layer says which one is meant. */
+.levels h3::before { content: ""; display: inline-block; width: .68em; height: .68em; margin-right: .5em; border-radius: 50%; background: var(--layer); box-shadow: 0 0 0 1px var(--hair); }
+.levels li:nth-child(1) { --layer: var(--amber); }
+.levels li:nth-child(2) { --layer: var(--s4); }
+.levels li:nth-child(3) { --layer: var(--s2); }
+.levels li:nth-child(4) { --layer: var(--s0); }
+@media (min-width: 46rem) {
+  .levels { grid-template-columns: auto minmax(0, 1fr); }
+  .levels > svg { width: 17rem; }
+}
+@media (min-width: 72rem) {
+  .levels { gap: 0; }
+  .levels > svg { width: 35rem; height: 27rem; }
+  .levels .lines { display: block; }
+  .levels ol { display: grid; grid-template-rows: repeat(4, minmax(6.75rem, auto)); }
+  .levels li { display: grid; align-content: center; padding: .4rem 0; }
+  .levels li + li { border: 0; }
+  .levels h3::before { display: none; }
+}
+/* One person's card, and what holds for all of them. */
+.card { display: grid; gap: 1.2rem clamp(2rem, 5vw, 4rem); align-items: center; margin-top: clamp(1.8rem, 3vw, 2.6rem); padding: clamp(1.1rem, 2.8vw, 2.1rem); }
+.card h3 { margin-top: .9rem; }
+.lights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1rem; }
+@media (min-width: 38rem) { .lights { grid-template-columns: repeat(4, auto); justify-content: space-between; } }
+@media (min-width: 60rem) { .card { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1.1rem clamp(1.6rem, 4vw, 3.4rem); margin-top: clamp(1.6rem, 3vw, 2.2rem); }
+.rules dt { font-family: var(--round); font-size: 1.125rem; font-weight: 700; }
+@media (min-width: 44rem) { .rules > :last-child { grid-column: span 2; } }
+.lights li { display: flex; align-items: center; gap: .6rem; }
+.lights li::before { content: ""; width: .95rem; height: .95rem; border-radius: 50%; background: var(--amber); box-shadow: 0 0 .9rem 1px rgb(255 185 56 / .7), inset 0 0 0 .2rem var(--honey); }
+.lights .off { color: #BCD2C4; }
+.lights .off::before { background: transparent; box-shadow: inset 0 0 0 2px #6FA48C; }
+
+/* Malachite. */
+.remote { display: grid; gap: 1.8rem clamp(2rem, 6vw, 5rem); }
+.remote h2 span { display: block; }
+.points { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.5rem), 1fr)); gap: 1.1rem 2.2rem; }
+.points p { margin-top: .2rem; }
+.warn { margin-top: 1.5rem; padding: .8rem 1.2rem .9rem; border-radius: 1.2rem 1.2rem 1.2rem .35rem; border: 1px solid rgb(255 211 107 / .5); }
+.remote .small { margin-top: 1rem; }
+.phone { width: min(100%, 21.5rem); margin-inline: auto; padding: 1.3rem 1rem 1.4rem; border: .6rem solid #03120D; border-radius: 3rem; background: linear-gradient(#0F4A38, #0B3D2E 40%, #08291F); box-shadow: 0 0 0 1px #2A8B66, 0 2rem 5rem rgb(0 0 0 / .45); }
+.phone .talk { gap: .7rem; margin-top: .9rem; }
+.phone .words { font-size: .9375rem; }
+.phone .room { color: #BCD2C4; font: 650 .9375rem/1.3 var(--round); text-align: center; }
+.phone code { display: block; margin-top: .5rem; padding: .5rem .7rem; border-radius: .6rem; background: #08291F; color: var(--cream); }
+.step { padding: .7rem .9rem; border-radius: 1rem; background: rgb(5 28 21 / .6); font-size: .875rem; line-height: 1.45; }
+.step .keys { margin-top: .5rem; }
+.step .keys span { background: rgb(255 246 222 / .16); }
+@media (min-width: 60rem) {
+  .remote { grid-template-columns: minmax(0, 1fr) 21.5rem; }
+  .phone { grid-area: 1 / 2 / span 2; align-self: center; }
+}
+
+/* The data. */
+.words-go { display: grid; gap: 2rem clamp(2rem, 6vw, 5rem); margin-top: clamp(1.4rem, 3vw, 2.2rem); }
+.home svg { width: min(100%, 25rem); height: auto; margin-bottom: 1.3rem; }
+.home p { margin-top: .7rem; }
+.goes { margin-top: .3rem; }
+.goes > div { display: grid; gap: .1rem 1.6rem; padding-block: .75rem; border-bottom: 1px solid var(--hair); }
+.goes dt { font-weight: 650; }
+.policy { margin-top: 1.1rem; }
+@media (min-width: 40rem) { .goes > div { grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); } }
+@media (min-width: 60rem) { .words-go { grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); } }
+
+/* Running one, and what it costs. */
+.run { display: grid; gap: 2.4rem clamp(2rem, 6vw, 5rem); }
+.run .small { margin-top: 1.5rem; }
+.steps { display: grid; gap: 1.6rem; counter-reset: step; }
+.steps li { position: relative; padding-left: 3.6rem; counter-increment: step; }
+.steps li::before { content: counter(step); position: absolute; top: -.35rem; left: 0; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 1.25rem 1.25rem 1.25rem .4rem; background: var(--amber); color: var(--ink); font: 800 1.2rem/1 var(--round); font-synthesis: none; }
+.steps p { margin-top: .4rem; }
+.steps pre { margin-block: .9rem; padding: 1rem 1.2rem; border-radius: 1.1rem; background: #051C15; color: var(--cream); font-size: .9375rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.steps pre code { font-size: inherit; }
+.fill { color: var(--honey); font-style: normal; }
+/* On a phone only the heading makes room for the number. */
+@media (max-width: 34rem) {
+  .steps li { padding-left: 0; }
+  .steps li::before { top: 0; }
+  .steps h3 { display: flex; align-items: center; min-height: 2.5rem; padding-left: 3.3rem; }
+}
+@media (min-width: 60rem) {
+  .run { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; }
+  .run > div:first-child { grid-column: 1 / -1; }
+  .run .lead { max-width: 46rem; }
+}
+.bill { --pill: rgb(43 33 16 / .08); padding: 1.8rem 1.6rem 2.6rem; rotate: .8deg; background: var(--cream); color: var(--ink); -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 1.1rem 100%; mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 1.1rem 100%; }
+.bill h2 { font-size: clamp(1.6rem, 1.3rem + 1vw, 2.1rem); }
+.bill dl { margin-top: 1.1rem; }
+.bill dl > div { padding-block: .7rem; border-top: 2px dashed #D9C99C; }
+.bill dt { font-family: var(--round); font-weight: 700; }
+.bill .sum { border-top: 3px solid var(--ink); }
+.bill .fine { margin-top: .3rem; }
+
+/* Questions. */
+.asked { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.5rem clamp(2.2rem, 4vw, 3.6rem); margin-top: clamp(1.4rem, 3vw, 2.2rem); }
+.asked h3 { font-size: 1.1875rem; }
+.asked p { margin-top: .3rem; }
+
+/* The end. */
+.end { padding-block: 1.6rem 2.8rem; }
+.night { display: flex; flex-wrap: wrap; align-items: center; gap: 1.4rem 2rem; }
+.night svg { width: 6.4rem; height: 7.6rem; }
+.night p { max-width: 30rem; }
+.night .big { font: 750 clamp(1.4rem, 1.2rem + 1vw, 1.9rem)/1.2 var(--round); font-synthesis: none; }
+.night .button { margin-top: .9rem; }
+.docs { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; margin-top: 1.8rem; padding-top: 1.4rem; border-top: 1px solid var(--hair); }
+.end .small { margin-top: 1.5rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+  /* It sways from its foot, and it blinks. The lengths are those of the drawing. */
+  .body, .core { transform-origin: 256px 417px; animation: sway 5.3s ease-in-out infinite; }
+  .core { animation: sway 3.9s ease-in-out -1.2s infinite reverse; }
+  .blink { transform-origin: 256px 298px; animation: blink 6.1s 1.4s infinite; }
+  .cast svg { transition: translate .35s cubic-bezier(.3, 1.6, .5, 1); }
+  .cast li:hover svg { translate: 0 -.4rem; }
+  /* The first conversation is spoken line by line. All of it can be read before that: a page that is not in view, or
+     only photographed, stays at the first frame of its movements. */
+  .opening .say { animation: speak .9s cubic-bezier(.3, .1, .3, 1) .5s; }
+  .opening .say:nth-child(3) { animation-delay: 1.4s; }
+  .opening .say:nth-child(4) { animation-delay: 3s; }
+  .opening .say:nth-child(5) { animation-delay: 3.9s; }
+  /* The others come in line by line while one scrolls. A line is there as soon as most of it is in the window. */
+  @supports (animation-timeline: view()) {
+    .slab .say, .phone .say, .phone .step { animation: arrive linear both; animation-timeline: view(); animation-range: entry 0% entry 80%; }
+  }
+}
+@keyframes sway { 0%, 100% { transform: skewX(-1.5deg) scaleY(.992); } 38% { transform: skewX(1.1deg) scaleY(1.012); } 70% { transform: skewX(1.9deg) scaleY(.997); } }
+@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(.06); } }
+@keyframes speak { 40% { transform: translateY(-.35rem) scale(1.015); filter: brightness(1.08); } }
+@keyframes arrive { from { opacity: 0; transform: translateY(1.4rem); } }
+
+@media (forced-colors: active) {
+  .words, .slab, .button, .quote, .note, .bill, .keys span, .steps pre { border: 1px solid; }
+}
+@media print {
+  /* Paper has no dark ground, and most printers leave it out: black on white for everything but the drawings. */
+  :root { color-scheme: only light; }
+  *, ::before, ::after { background: none !important; color: #000 !important; box-shadow: none !important; animation: none !important; }
+  .cut, .rings, .top nav, .skip, .first::after, .levels h3::before { display: none; }
+  .words, .quote, .note, .bill, .steps pre, .phone code, .menu, .typed, .step, .keys span { border: 1px solid #999; }
+  .bill, .note { rotate: none; -webkit-mask: none; mask: none; }
+  .lights li::before { border: .475rem solid #000; }
+  .lights .off::before { border-width: 1px; }
+  .band { padding-block: 1rem; }
+  figure, li, pre, blockquote, .asked > div, .goes > div { break-inside: avoid; }
+  h2, h3 { break-after: avoid; }
+}
+</style>
+</head>
+<body>
+
+<!-- Drawings that are used more than once. -->
+<svg width="0" height="0" aria-hidden="true">
+  <defs>
+    <linearGradient id="outer" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFA92E"/><stop offset=".55" stop-color="#FFB938"/><stop offset="1" stop-color="#FFC24D"/></linearGradient>
+    <linearGradient id="inner" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD36B"/><stop offset=".45" stop-color="#FFE7A3"/><stop offset="1" stop-color="#FFF6DE"/></linearGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#FFE9A8" stop-opacity=".62"/><stop offset=".5" stop-color="#FFD36B" stop-opacity=".17"/><stop offset="1" stop-color="#FFD36B" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dusk" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1350"><stop offset=".12" stop-color="#08291F" stop-opacity="0"/><stop offset=".6" stop-color="#08291F" stop-opacity=".64"/><stop offset="1" stop-color="#08291F" stop-opacity=".84"/></radialGradient>
+    <path id="skin" fill="url(#outer)" d="M256 410C182 410 126 358 126 288C126 222 178 194 210 148C226 124 232 98 258 82C267 77 275 83 274 92C271 118 289 138 312 162C350 201 386 232 386 288C386 358 330 410 256 410Z"/>
+    <path id="heart" fill="url(#inner)" d="M256 394C202 394 160 354 160 304C160 258 196 236 222 204C234 189 240 172 254 160C261 154 269 159 269 167C269 186 282 202 298 220C324 248 352 266 352 304C352 354 310 394 256 394Z"/>
+    <g id="eyes"><g fill="#2B2110"><ellipse cx="212" cy="298" rx="16" ry="23"/><ellipse cx="300" cy="298" rx="16" ry="23"/></g><g fill="#fff"><circle cx="218" cy="289" r="6"/><circle cx="306" cy="289" r="6"/></g></g>
+    <g id="cheeks" fill="#FF9552" opacity=".45"><ellipse cx="184" cy="336" rx="16" ry="10"/><ellipse cx="328" cy="336" rx="16" ry="10"/></g>
+    <path id="smile" d="M236 335Q256 353 276 335" fill="none" stroke="#2B2110" stroke-width="8.5" stroke-linecap="round"/>
+    <clipPath id="in-flame"><use href="#skin"/></clipPath>
+    <clipPath id="in-slice"><use href="#r5" transform="translate(200 216) scale(.49)"/></clipPath>
+    <symbol id="lucy" viewBox="96 60 320 380"><use href="#skin"/><use href="#heart"/><use href="#eyes"/><use href="#cheeks"/><use href="#smile"/></symbol>
+    <symbol id="name" viewBox="0 -18 586 300"><g fill="none" stroke="currentColor" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"><path d="M18 0V166Q18 200 52 200H106"/><path d="M152 82V148C152 180 173 200 202 200C231 200 252 180 252 148V82"/><path d="M414 99A60 60 0 1 0 414 183"/><path d="M468 82V148C468 180 489 200 518 200C547 200 568 180 568 148M568 82V214C568 247 548 264 518 264C499 264 484 258 473 247"/></g></symbol>
+
+    <!-- Outlines of the rings, from the light outwards. -->
+    <path id="r1" d="M0-153c21 0 44 13 61 25 18 12 31 29 42 46 11 16 22 34 26 52 5 19 6 41 2 60-4 19-13 39-25 55-12 15-29 30-47 38-17 9-39 14-59 14-20 0-41-6-59-15-17-9-33-24-45-39-11-16-19-35-23-54-4-19-4-40 0-58 4-18 13-36 24-53 11-16 24-34 41-46 17-12 41-25 62-25z"/>
+    <path id="r2" d="M0-195c26 0 57 16 79 31 22 15 40 36 55 57 15 21 28 44 34 69 6 24 7 52 2 77-6 24-17 50-33 71-15 20-37 38-60 50-23 11-52 18-77 17-25 0-54-8-76-19-22-12-43-31-58-51-14-20-25-45-30-70-5-24-6-51 0-75 5-23 17-47 31-68 14-21 32-44 54-59 22-15 53-30 79-30z"/>
+    <path id="r3" d="M0-267c37 0 78 20 110 40 31 19 57 48 78 77 22 29 41 62 49 96 8 34 9 74 2 108-8 35-24 72-46 100-22 28-53 54-85 70-32 15-72 25-108 24-36-1-75-12-106-29-31-16-59-43-80-71-21-27-36-62-43-96-8-33-8-71-1-105 7-33 23-67 43-96 20-29 46-59 77-79 31-20 73-39 110-39z"/>
+    <path id="r4" d="M0-343c48 0 101 22 143 46 42 24 79 59 108 97 29 38 54 83 65 128 11 45 11 98 1 144-10 46-32 95-62 132-29 37-70 71-113 91-42 21-95 32-142 31-47-1-98-16-139-38-40-22-78-57-105-93-27-37-48-82-58-126-10-44-12-94-3-139 9-44 30-89 57-127 27-38 63-76 105-100 41-25 95-46 143-46z"/>
+    <path id="r5" d="M0-411c58 0 123 22 174 49 52 27 101 69 137 114 36 46 67 102 81 159 13 56 13 122 0 179-13 56-41 115-78 161-36 45-87 86-140 111-52 25-117 38-174 36-57-1-119-20-169-47-50-27-95-69-129-114-33-44-59-99-72-153-13-53-16-115-6-170 11-54 36-112 70-158 34-46 81-90 132-118 51-28 116-49 174-49z"/>
+    <path id="r6" d="M0-499c72 0 151 18 217 48 66 31 132 79 179 135 47 56 86 131 103 202 17 72 15 156-2 227-17 72-55 146-102 202-46 57-111 108-177 138-66 30-147 47-218 44-71-3-148-27-210-60-62-34-119-86-162-141-42-55-76-122-93-190-18-67-24-145-12-215 13-69 44-145 88-201 43-57 107-109 172-140 65-32 145-49 217-49z"/>
+    <path id="r7" d="M0-663c97 0 201 21 290 61 89 39 180 102 243 177 63 75 114 177 135 272 21 96 16 209-8 304-25 94-77 190-140 264-62 74-148 139-234 178-87 39-193 59-286 55-93-3-193-34-275-78-81-43-156-109-213-181-58-71-106-158-132-248-25-89-38-194-22-287 16-94 58-197 117-273 58-76 147-143 235-184 87-40 193-60 290-60z"/>
+    <path id="r8" d="M0-860c126 1 261 27 376 78 115 52 234 134 314 232 81 97 144 230 169 354 25 124 13 267-21 387-34 120-103 239-183 332-79 92-187 173-296 222-109 50-241 76-359 72-118-3-244-40-349-92-105-53-203-134-280-224-77-89-145-200-181-316-37-116-56-255-37-378 20-123 77-260 155-359 78-98 198-183 313-235 115-51 253-74 379-73z"/>
+    <path id="r9" d="M0-1144c168 2 348 37 500 106 152 69 310 178 415 308 105 130 186 309 215 472 30 163 10 351-37 508-46 156-137 309-241 429-104 121-242 228-384 294-142 66-313 104-468 102-155-1-323-45-464-111-141-67-276-170-382-289-107-119-204-267-255-424-51-156-79-348-51-514 27-166 110-351 217-482 108-132 272-241 428-308 156-66 339-94 507-91z"/>
+    <path id="r10" d="M0-1499c220 4 455 49 655 139 200 91 406 234 543 404 138 171 244 404 283 618 39 214 12 460-49 665-61 204-180 405-316 563-137 158-317 297-503 384-186 86-409 137-613 135-204-2-423-60-608-147-185-87-362-222-501-378-139-155-267-350-333-555-67-205-104-456-67-673 36-218 144-460 285-632 141-173 356-316 560-403 204-87 444-123 664-120z"/>
+
+    <!-- Two sets of layers, each a piece that repeats sideways. The lines along them are the messages in them. -->
+    <g>
+      <path id="a1" style="fill:var(--b1)" d="M0 23c80-6 160-20 240-19 80 1 160 26 240 24 80-3 160-39 240-38 80 2 160 37 240 45 80 9 160 6 240 4 80-2 160-10 240-16h4V200H0z"/>
+      <path id="a2" style="fill:var(--b2)" d="M0 57c80-5 160-18 240-17 80 0 160 22 240 19 80-3 160-37 240-37 80 1 160 35 240 42 80 8 160 7 240 6 80-2 160-8 240-13h4V200H0z"/>
+      <path id="a3" style="fill:var(--b3)" d="M0 72c80-5 160-15 240-15 80 0 160 19 240 16 80-3 160-36 240-36 80 1 160 31 240 39 80 7 160 6 240 6 80-1 160-6 240-10h4V200H0z"/>
+      <path id="a4" style="fill:var(--b4)" d="M0 110c80-4 160-12 240-12 80 0 160 16 240 13 80-4 160-34 240-34 80 0 160 27 240 34 80 6 160 7 240 7 80 0 160-5 240-8h4V200H0z"/>
+      <path id="a5" style="fill:var(--b5)" d="M0 129c80-2 160-8 240-8 80 1 160 13 240 9 80-3 160-30 240-31 80 0 160 23 240 29 80 6 160 8 240 8 80 0 160-4 240-7h4V200H0z"/>
+      <path id="a6" style="fill:var(--to)" d="M0 154c80-1 160-4 240-4 80 0 160 10 240 6 80-4 160-27 240-28 80-1 160 18 240 23 80 6 160 9 240 10 80 0 160-5 240-7h4V200H0z"/>
+      <g fill="none" stroke-width="5" stroke-linecap="round">
+        <path id="a7" style="stroke:var(--m1)" stroke-dasharray="64 20 130 20 40 20 180 20 96 20" d="M0 47c80-5 160-18 240-17 80 0 160 22 240 19 80-3 160-37 240-37 80 1 160 35 240 42 80 8 160 7 240 6 80-2 160-8 240-13"/>
+        <path id="a8" style="stroke:var(--m2)" stroke-dasharray="150 20 48 20 86 20 210 20 60 20" d="M0 91c80-4 160-12 240-12 80 0 160 16 240 13 80-4 160-34 240-34 80 0 160 27 240 34 80 6 160 7 240 7 80 0 160-5 240-8"/>
+      </g>
+    </g>
+    <path id="a-lit" fill="none" stroke="#FFD36B" stroke-width="5" stroke-linecap="round" stroke-dasharray="86 1600" d="M0 91c80-4 160-12 240-12 80 0 160 16 240 13 80-4 160-34 240-34 80 0 160 27 240 34 80 6 160 7 240 7 80 0 160-5 240-8"/>
+    <g>
+      <path id="b1" style="fill:var(--b1)" d="M0 38c80 1 160 2 240-3 80-5 160-20 240-26 80-7 160-17 240-14 80 3 160 26 240 31 80 6 160 1 240 3 80 2 160 8 240 9h4V200H0z"/>
+      <path id="b2" style="fill:var(--b2)" d="M0 51c80 1 160 7 240 3 80-4 160-20 240-27 80-7 160-15 240-13 80 1 160 19 240 24 80 5 160 5 240 7 80 2 160 4 240 6h4V200H0z"/>
+      <path id="b3" style="fill:var(--b3)" d="M0 84c80 1 160 11 240 8 80-3 160-20 240-26 80-7 160-15 240-14 80 1 160 14 240 18 80 5 160 8 240 10 80 3 160 2 240 4h4V200H0z"/>
+      <path id="b4" style="fill:var(--b4)" d="M0 99c80 2 160 14 240 12 80-2 160-19 240-25 80-6 160-13 240-13 80 0 160 8 240 12 80 5 160 11 240 13 80 2 160-1 240 1h4V200H0z"/>
+      <path id="b5" style="fill:var(--b5)" d="M0 132c80 2 160 16 240 15 80-1 160-17 240-23 80-6 160-11 240-12 80-1 160 4 240 7 80 4 160 12 240 14 80 3 160-3 240-1h4V200H0z"/>
+      <path id="b6" style="fill:var(--to)" d="M0 154c80 2 160 17 240 17 80-1 160-16 240-21 80-5 160-9 240-11 80-1 160 0 240 3 80 3 160 13 240 15 80 2 160-6 240-3h4V200H0z"/>
+      <g fill="none" stroke-width="5" stroke-linecap="round">
+        <path id="b7" style="stroke:var(--m1)" stroke-dasharray="110 20 52 20 190 20 74 20 140 20" d="M0 66c80 1 160 11 240 8 80-3 160-20 240-26 80-7 160-15 240-14 80 1 160 14 240 18 80 5 160 8 240 10 80 3 160 2 240 4"/>
+        <path id="b8" style="stroke:var(--m2)" stroke-dasharray="58 20 160 20 44 20 120 20" d="M0 114c80 2 160 16 240 15 80-1 160-17 240-23 80-6 160-11 240-12 80-1 160 4 240 7 80 4 160 12 240 14 80 3 160-3 240-1"/>
+      </g>
+    </g>
+    <path id="b-lit" fill="none" stroke="#FFD36B" stroke-width="5" stroke-linecap="round" stroke-dasharray="86 1600" d="M0 114c80 2 160 16 240 15 80-1 160-17 240-23 80-6 160-11 240-12 80-1 160 4 240 7 80 4 160 12 240 14 80 3 160-3 240-1"/>
+    <!-- As wide as any window: one layer after the other, so that none shines through where its pieces meet. -->
+    <g id="wide-a">
+      <use href="#a1" x="-2880"/><use href="#a1" x="-1440"/><use href="#a1"/><use href="#a1" x="1440"/><use href="#a1" x="2880"/>
+      <use href="#a2" x="-2880"/><use href="#a2" x="-1440"/><use href="#a2"/><use href="#a2" x="1440"/><use href="#a2" x="2880"/>
+      <use href="#a3" x="-2880"/><use href="#a3" x="-1440"/><use href="#a3"/><use href="#a3" x="1440"/><use href="#a3" x="2880"/>
+      <use href="#a4" x="-2880"/><use href="#a4" x="-1440"/><use href="#a4"/><use href="#a4" x="1440"/><use href="#a4" x="2880"/>
+      <use href="#a5" x="-2880"/><use href="#a5" x="-1440"/><use href="#a5"/><use href="#a5" x="1440"/><use href="#a5" x="2880"/>
+      <use href="#a6" x="-2880"/><use href="#a6" x="-1440"/><use href="#a6"/><use href="#a6" x="1440"/><use href="#a6" x="2880"/>
+      <g fill="none" stroke-width="5" stroke-linecap="round">
+        <use href="#a7" x="-2880"/><use href="#a7" x="-1440"/><use href="#a7"/><use href="#a7" x="1440"/><use href="#a7" x="2880"/>
+        <use href="#a8" x="-2880"/><use href="#a8" x="-1440"/><use href="#a8"/><use href="#a8" x="1440"/><use href="#a8" x="2880"/>
+      </g>
+    </g>
+    <g id="wide-b">
+      <use href="#b1" x="-2880"/><use href="#b1" x="-1440"/><use href="#b1"/><use href="#b1" x="1440"/><use href="#b1" x="2880"/>
+      <use href="#b2" x="-2880"/><use href="#b2" x="-1440"/><use href="#b2"/><use href="#b2" x="1440"/><use href="#b2" x="2880"/>
+      <use href="#b3" x="-2880"/><use href="#b3" x="-1440"/><use href="#b3"/><use href="#b3" x="1440"/><use href="#b3" x="2880"/>
+      <use href="#b4" x="-2880"/><use href="#b4" x="-1440"/><use href="#b4"/><use href="#b4" x="1440"/><use href="#b4" x="2880"/>
+      <use href="#b5" x="-2880"/><use href="#b5" x="-1440"/><use href="#b5"/><use href="#b5" x="1440"/><use href="#b5" x="2880"/>
+      <use href="#b6" x="-2880"/><use href="#b6" x="-1440"/><use href="#b6"/><use href="#b6" x="1440"/><use href="#b6" x="2880"/>
+      <g fill="none" stroke-width="5" stroke-linecap="round">
+        <use href="#b7" x="-2880"/><use href="#b7" x="-1440"/><use href="#b7"/><use href="#b7" x="1440"/><use href="#b7" x="2880"/>
+        <use href="#b8" x="-2880"/><use href="#b8" x="-1440"/><use href="#b8"/><use href="#b8" x="1440"/><use href="#b8" x="2880"/>
+      </g>
+    </g>
+  </defs>
+</svg>
+
+<a class="skip" href="#content">Skip to the content</a>
+
+<header class="stone in top">
+  <p class="brand"><svg width="37" height="44" aria-hidden="true"><use href="#lucy"/></svg><svg width="67" height="34" role="img" aria-label="Lucy"><use href="#name"/></svg></p>
+  <nav aria-label="On this page">
+    <ul>
+      <li><a href="#does">What she does</a></li>
+      <li><a href="#character">Her character</a></li>
+      <li><a href="#access">Who gets in</a></li>
+      <li><a href="#malachite">With Malachite</a></li>
+      <li><a href="#data">Your data</a></li>
+      <li><a href="#run">Run your own</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="content" tabindex="-1">
+<section class="stone deep first" aria-labelledby="title">
+<div class="in hero">
+  <div class="pitch">
+    <h1 id="title"><span>Somebody said&nbsp;it.</span> <span><em>Lucy</em> finds&nbsp;it.</span></h1>
+    <p class="lead">Lucy is a bot for your own Discord server. Ask her in plain words: she finds what was said, tells you what you missed and reminds you in&nbsp;time.</p>
+    <p><a class="button" href="#run">Run your own</a></p>
+    <p class="small">She lives on a computer of yours and answers only the people you let&nbsp;in.</p>
+  </div>
+  <figure class="talk opening">
+    <div class="light">
+      <svg class="rings" viewBox="-1800 -1800 3600 3600" width="0" height="0" aria-hidden="true">
+        <use href="#r10" transform="scale(1.19)" fill="#0B3D2E"/><use href="#r10" fill="#0F4A38"/><use href="#r9" transform="scale(1.16)" fill="#0A3427"/><use href="#r9" fill="#0F4A38"/>
+        <use href="#r8" transform="scale(1.16)" fill="#0B3D2E"/><use href="#r8" transform="scale(1.04)" fill="#0F4A38"/><use href="#r8" fill="#0A3427"/>
+        <use href="#r7" transform="scale(1.12)" fill="#0F4A38"/><use href="#r7" transform="scale(1.06)" fill="#0B3D2E"/><use href="#r7" fill="#0F4A38"/>
+        <use href="#r6" transform="scale(1.14)" fill="#0B3D2E"/><use href="#r6" fill="#14604A"/><use href="#r5" transform="scale(1.2)" fill="#0B3D2E"/><use href="#r5" fill="#0F4A38"/>
+        <use href="#r4" transform="scale(1.08)" fill="#14604A"/><use href="#r4" fill="#0B3D2E"/><use href="#r3" transform="scale(1.09)" fill="#0F4A38"/><use href="#r3" fill="#14604A"/>
+        <use href="#r2" transform="scale(1.22)" fill="#0F4A38"/><use href="#r2" fill="#1B7A57"/><use href="#r1" transform="scale(1.2)" fill="#14604A"/><use href="#r1" fill="#1B7A57"/>
+        <g fill="none" stroke="#1B7A57" stroke-width="7" stroke-linecap="round" opacity=".8">
+          <use href="#r2" transform="scale(1.08)" stroke-dasharray="64 22 120 22 38 22 90 22"/><use href="#r3" transform="scale(1.2)" stroke-dasharray="130 22 46 22 84 22 160 22"/>
+          <use href="#r5" transform="scale(1.1)" stroke-dasharray="90 22 170 22 52 22 120 22"/><use href="#r6" transform="scale(1.23)" stroke-dasharray="180 22 60 22 110 22 44 22"/>
+          <use href="#r7" transform="scale(1.2)" stroke-dasharray="70 22 150 22 210 22 48 22"/><use href="#r8" transform="scale(1.1)" stroke-dasharray="160 22 56 22 120 22 84 22"/>
+          <use href="#r9" transform="scale(1.08)" stroke-dasharray="96 22 200 22 52 22 140 22"/><use href="#r10" transform="scale(.95)" stroke-dasharray="150 22 70 22 220 22 60 22"/>
+        </g>
+        <rect x="-1800" y="-1800" width="3600" height="3600" fill="url(#dusk)"/>
+        <use href="#r3" transform="scale(.93)" fill="none" stroke="#2EE6A6" stroke-width="3"/>
+        <circle r="330" fill="url(#glow)"/>
+      </svg>
+      <svg class="flame" viewBox="96 60 320 380" width="86" height="102" aria-hidden="true"><use class="body" href="#skin"/><g class="core"><use href="#heart"/><use href="#cheeks"/><use href="#smile"/></g><use class="blink" href="#eyes"/></svg>
+    </div>
+    <div class="say"><b>Mira</b><div class="words"><p><span class="at">@Lucy</span> whats that ramen place called again?</p></div></div>
+    <div class="say lucy"><b>Lucy</b><div class="words">
+      <p>Theo told everybody in October:</p>
+      <blockquote class="found"><p class="from"><strong>Theo</strong> in #general · 14 October 2026, 20:11</p><p>the ramen place is called Lanternfish, harbour street&nbsp;12. be there before six or you stand in the rain</p><p class="jump">Jump to the message</p></blockquote>
+    </div></div>
+    <div class="say"><b>Mira <i>replies to Lucy</i></b><div class="words"><p>remind me on friday at 17:00 to go there</p></div></div>
+    <div class="say lucy"><b>Lucy</b><div class="words"><p>Will do, here in the channel: Friday, 18 December 2026, 17:00.</p></div></div>
+    <figcaption>An example, like all conversations on this page.</figcaption>
+  </figure>
+</div>
+<div class="cut down" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-a"/><use href="#a-lit" stroke-dashoffset="-864"/></svg></div>
+</section>
+
+<section class="page band" id="does" aria-labelledby="does-title">
+<div class="in">
+  <h2 id="does-title">Every message buries the one before&nbsp;it.</h2>
+  <p class="lead">The plan, the address, the link from last spring: it is all still in there, somewhere under the memes. Lucy reads along and knows where to dig.</p>
+
+  <div class="slab find">
+    <div>
+      <h3>“It was in here somewhere.”</h3>
+      <p>Ask in your own words, typos and all. Lucy searches by word, person, channel and time, and shows you the message itself: word for word, with a link to where it stands.</p>
+      <p>She looks only where you can read yourself.</p>
+    </div>
+    <figure class="talk" aria-label="Example: finding a message">
+      <div class="say"><b>Sam</b><div class="words"><p><span class="at">@Lucy</span> what did theo say about the big table last week?</p></div></div>
+      <div class="say lucy"><b>Lucy</b><div class="words">
+        <p>He brings it on Friday, but not alone:</p>
+        <blockquote class="found"><p class="from"><strong>Theo</strong> in #game-night · 9 December 2026, 19:42</p><p>I can bring the big table on friday. need one more person for the stairs though</p><p class="jump">Jump to the message</p></blockquote>
+      </div></div>
+    </figure>
+  </div>
+
+  <div class="pile">
+    <div>
+      <article class="thing">
+        <h3>“What did I miss?”</h3>
+        <p><code>/catchup</code> sums up what was said since you last wrote something: first what needs you, then the topics, each with a link to where it starts. Only you see it.</p>
+        <figure class="slab talk" style="--at:0% 0%" aria-label="Example: catching up">
+          <p class="typed"><code class="long">/catchup <span>channel:everywhere</span> <span>since:monday</span></code></p>
+          <div class="say lucy"><b>Lucy</b><div class="words">
+            <p class="fine">87 messages in the channels you can read since 14 December 2026, 00:00.</p>
+            <ul class="news" role="list">
+              <li><strong>For you:</strong> Theo asks if you can bring four chairs on Friday. <span class="jump">Go there</span></li>
+              <li><strong>Game night:</strong> starts at 19:00 now, because Pia’s train gets in late. <span class="jump">Go there</span></li>
+              <li><strong>A bigger room:</strong> would be 40 a month. Nobody has decided yet. <span class="jump">Go there</span></li>
+            </ul>
+          </div></div>
+        </figure>
+      </article>
+
+      <article class="thing">
+        <h3>“I would have forgotten.”</h3>
+        <p>Say what and when, or use <code>/remind me</code>. Lucy pings you then, once or every week, in the channel or in a direct message. Was she switched off just then? You hear from her as soon as she is back.</p>
+        <figure class="slab talk" style="--at:100% 100%" aria-label="Example: a reminder">
+          <div class="say"><b>Pia</b><div class="words"><p><span class="at">@Lucy</span> remind me every thursday at 17:00 to open the hall</p></div></div>
+          <p class="later">Thursday, 17:00</p>
+          <div class="say lucy"><b>Lucy</b><div class="words">
+            <p>⏰ <span class="at">@Pia</span> open the hall</p>
+            <p class="fine">This comes every week. Next time: Thursday, 24 December 2026, 17:00</p>
+            <p class="keys"><span class="yes">Done</span> <span>In 10 minutes</span> <span>In 1 hour</span> <span>Tomorrow</span></p>
+          </div></div>
+        </figure>
+      </article>
+
+      <article class="thing">
+        <h3>“Look at this.”</h3>
+        <p>Send a picture, a log or another text file along and ask about it. PDFs, Word files and videos Lucy cannot read.</p>
+        <figure class="slab talk" style="--at:0% 100%" aria-label="Example: a picture">
+          <div class="say"><b>Theo</b><div class="words">
+            <svg class="shot" viewBox="0 0 240 132" width="240" height="132" role="img" aria-label="A screenshot of a log. Its last line says: no space left on device."><rect width="240" height="132" rx="12" fill="#051C15"/><rect width="240" height="22" rx="11" fill="#1B7A57"/><rect y="11" width="240" height="11" fill="#1B7A57"/><g fill="#FFF6DE"><circle cx="14" cy="11" r="3.5"/><circle cx="26" cy="11" r="3.5"/><circle cx="38" cy="11" r="3.5"/></g><g stroke="#3E7D64" stroke-width="5" stroke-linecap="round"><path d="M16 40h62M88 40h34M16 56h40M66 56h88M16 72h104M130 72h26"/></g><rect x="8" y="88" width="224" height="30" rx="7" fill="#5B2A1C"/><text x="18" y="107" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" fill="#FFD9A8">no space left on device</text></svg>
+            <p><span class="at">@Lucy</span> why does the game server keep stopping?</p>
+          </div></div>
+          <div class="say lucy"><b>Lucy</b><div class="words"><p>Its disk is full, so it cannot save. Delete a few old backups, then start it again.</p></div></div>
+        </figure>
+      </article>
+    </div>
+
+    <div>
+      <article class="thing">
+        <h3>“Not that question again.”</h3>
+        <p>Teach Lucy once, with <code>/know add</code> or by saving a message as a note. From then on she has the answer for everybody you let in.</p>
+        <figure class="slab talk" style="--at:50% 0%" aria-label="Example: a server note">
+          <p class="note"><strong>Key to the club room</strong> Ana in the café next door has it. Bring it back before ten.</p>
+          <div class="say"><b>Ben</b><div class="words"><p><span class="at">@Lucy</span> how do i get into the club room??</p></div></div>
+          <div class="say lucy"><b>Lucy</b><div class="words"><p>Ask Ana in the café next door, she has the key. She needs it back before ten.</p></div></div>
+        </figure>
+      </article>
+
+      <article class="thing">
+        <h3>“Is that still true?”</h3>
+        <p>What the chat does not know, Lucy looks up on the web. She can also read a page you name, and she says where her answer comes from.</p>
+        <figure class="slab talk" style="--at:100% 60%" aria-label="Example: a search on the web">
+          <div class="say"><b>Sam</b><div class="words"><p><span class="at">@Lucy</span> does the night bus still run on fridays?</p></div></div>
+          <p class="typed">searching the web for “night bus timetable Friday”</p>
+          <div class="say lucy"><b>Lucy</b><div class="words"><p>Yes, every hour until four. From January on it no longer stops at the old harbour.</p><p class="jump">Night timetable, city buses</p></div></div>
+        </figure>
+      </article>
+
+      <article class="thing">
+        <h3>“I can’t type right now.”</h3>
+        <p>Then just talk. In <code>#lucy</code>, or as a reply to Lucy, a voice message is a question like any other. What Lucy understood stands above her answer.</p>
+        <figure class="slab talk" style="--at:0% 0%" aria-label="Example: a voice message">
+          <div class="say"><b>Mira <i>replies to Lucy</i></b><div class="words voice"><svg viewBox="0 0 154 32" width="154" height="32" role="img" aria-label="A voice message of four seconds"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M3 15v2M10 12v8M17 8v16M24 13v6M31 5v22M38 10v12M45 3v26M52 9v14M59 13v6M66 14v4M73 7v18M80 4v24M87 11v10M94 8v16M101 13v6M108 5v22M115 10v12M122 12v8M129 8v16M136 13v6M143 11v10M150 15v2"/></svg><span>0:04</span></div></div>
+          <div class="say lucy"><b>Lucy</b><div class="words"><p class="fine">🎙 “When do we start on Friday?”</p><p>At 19:00, so that Pia makes it in time.</p></div></div>
+        </figure>
+      </article>
+    </div>
+  </div>
+
+  <div class="slab apps" style="--at:0% 100%">
+    <h3>And in the menu of every message</h3>
+    <p>Right-click a message, or hold it on the phone, and choose Apps:</p>
+    <ul class="menu" role="list">
+      <li><strong>Ask about this</strong> <span>Why is this one so funny?</span></li>
+      <li><strong>Summarize from here</strong> <span>From that message up to now.</span></li>
+      <li><strong>Translate</strong> <span>Into the language of your Discord.</span></li>
+      <li><strong>Remind me</strong> <span>With a link back to the message.</span></li>
+      <li><strong>Save as note</strong> <span>And Lucy knows it from now on.</span></li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<div class="cut up" style="--to:var(--s1)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-b"/><use href="#b-lit" stroke-dashoffset="-560"/></svg></div>
+
+<section class="stone mid band" id="character" aria-labelledby="character-title">
+<div class="in">
+  <h2 id="character-title">Six ways to say hello.</h2>
+  <div class="greeting">
+    <p class="lead">Six characters come with Lucy. Pick one with <code>/soul presets</code>, or write your own. It changes how Lucy talks, never what is true or who may do what. Here is how each of them says hello, word for word from its description.</p>
+    <div class="say"><b>Mira</b><div class="words"><p>hey</p></div></div>
+  </div>
+  <ul class="cast" role="list">
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame looks up from a book"><use href="#skin"/><use href="#heart"/><use href="#eyes"/><use href="#cheeks"/><use href="#smile"/><path fill="#14604A" d="M150 392q56-22 106 4q50-26 106-4v58q-56-20-106 6q-50-26-106-6z"/><path fill="#FFF6DE" d="M160 386q50-18 96 6v54q-46-22-96-6z"/><path fill="#F1E2BB" d="M352 386q-50-18-96 6v54q46-22 96-6z"/><path fill="none" stroke="#B9A77A" stroke-width="4" stroke-linecap="round" d="M178 398q30-8 60 5M178 414q30-8 60 5M334 398q-30-8-60 5M334 414q-30-8-60 5"/></svg>
+      <div><h3>Starter</h3><blockquote class="quote sounds-starter" data-soul="SOUL.example.md" data-asks="hey">Hey, good timing. I was running out of things to be curious about. What’s new?</blockquote></div>
+    </li>
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame with a monocle, a bow tie and one raised eyebrow"><use href="#skin"/><use href="#heart"/><circle cx="300" cy="300" r="33" fill="#fff" fill-opacity=".45"/><g fill="#2B2110"><ellipse cx="212" cy="303" rx="15" ry="15"/><ellipse cx="300" cy="303" rx="15" ry="15"/></g><g fill="none" stroke="#2B2110" stroke-width="7" stroke-linecap="round"><path d="M193 290h38M282 290h36M190 262q18-18 42-6M241 347q18 5 34-5"/></g><circle cx="300" cy="300" r="33" fill="none" stroke="#14604A" stroke-width="8"/><path fill="none" stroke="#14604A" stroke-width="4" d="M331 312q26 40 6 92"/><path fill="#08291F" d="M256 398l-50-26q-9 26 0 52zM256 398l50-26q9 26 0 52z"/><circle cx="256" cy="398" r="11" fill="#1B7A57"/></svg>
+      <div><h3>Butler</h3><blockquote class="quote sounds-butler" data-soul="souls/butler.md" data-asks="hey">Good day. Nothing is on fire, as far as I have been told. What may I attend to?</blockquote></div>
+    </li>
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame laughs and wears a headband"><path fill="#2A8B66" d="M350 232C372 226 384 208 408 210C410 224 402 236 390 240C404 246 412 258 412 274C392 280 376 268 350 250Z"/><use href="#skin"/><use href="#heart"/><g clip-path="url(#in-flame)"><path fill="#1B7A57" d="M100 266Q256 206 412 266V236Q256 176 100 236z"/><path fill="none" stroke="#FFF6DE" stroke-width="6" d="M100 251Q256 191 412 251"/></g><use href="#eyes"/><use href="#cheeks"/><path fill="#2B2110" d="M224 330q32 9 64 0q-4 38-32 38t-32-38z"/><path fill="#FF9552" d="M239 357q17-12 34 0q-7 10-17 10t-17-10z"/></svg>
+      <div><h3>Coach</h3><blockquote class="quote sounds-coach" data-soul="souls/coach.md" data-asks="hey">Hey, good to see you! What’s the one thing you want done today? We start there.</blockquote></div>
+    </li>
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame with square glasses"><use href="#skin"/><use href="#heart"/><g fill="#fff" fill-opacity=".45"><rect x="176" y="266" width="68" height="60" rx="18"/><rect x="268" y="266" width="68" height="60" rx="18"/></g><use href="#eyes"/><g fill="none" stroke="#08291F" stroke-width="8"><rect x="176" y="266" width="68" height="60" rx="18"/><rect x="268" y="266" width="68" height="60" rx="18"/></g><path fill="none" stroke="#08291F" stroke-width="8" stroke-linecap="round" d="M244 290q12-9 24 0M176 288l-34-8M336 288l34-8M240 350q18 3 32-3"/></svg>
+      <div><h3>Senior engineer</h3><blockquote class="quote sounds-engineer" data-soul="souls/engineer.md" data-asks="hey">Hey. What’s broken?</blockquote></div>
+    </li>
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame, half asleep, in a nightcap under the moon"><path fill="#FFD36B" d="M146 92a36 36 0 1 0 30 54a30 30 0 0 1-30-54z"/><use href="#skin"/><use href="#heart"/><g fill="#2B2110"><path d="M196 298h32q0 21-16 21t-16-21zM284 298h32q0 21-16 21t-16-21z"/></g><path fill="none" stroke="#2B2110" stroke-width="7" stroke-linecap="round" d="M190 298h44M278 298h44"/><use href="#cheeks"/><use href="#smile"/><path fill="#14604A" d="M196 178Q210 96 262 70Q326 56 380 132Q344 116 322 128Q328 152 322 184Q258 158 196 178z"/><path fill="none" stroke="#FFF6DE" stroke-width="18" stroke-linecap="round" d="M194 184Q258 158 326 188"/><circle cx="384" cy="142" r="17" fill="#FFF6DE"/></svg>
+      <div><h3>Night owl</h3><blockquote class="quote sounds-owl" data-soul="souls/night-owl.md" data-asks="hey">Hey. I’m here.</blockquote></div>
+    </li>
+    <li>
+      <svg viewBox="96 60 320 400" width="110" height="138" role="img" aria-label="The flame with the plainest of faces"><use href="#skin"/><use href="#heart"/><g fill="#2B2110"><circle cx="214" cy="302" r="9"/><circle cx="298" cy="302" r="9"/></g><path fill="none" stroke="#2B2110" stroke-width="7" stroke-linecap="round" d="M238 342h36"/></svg>
+      <div><h3>Plain</h3><blockquote class="quote" data-soul="souls/plain.md" data-asks="hey">Hello. What do you need?</blockquote></div>
+    </li>
+  </ul>
+
+  <div class="exam">
+    <h3>And to “I failed my exam today”:</h3>
+    <figure><blockquote data-soul="SOUL.example.md" data-asks="I failed my exam today">Oh no. I’m sorry, that’s a rotten way to end a day. Do you want to be angry at it for a bit, or look at what went wrong?</blockquote><figcaption>Starter</figcaption></figure>
+    <figure><blockquote data-soul="souls/butler.md" data-asks="I failed my exam today">I am very sorry to hear it. An exam is a poor judge of a person. The matter of the resit can wait until tomorrow; this evening should be spent on something kinder.</blockquote><figcaption>Butler</figcaption></figure>
+    <figure><blockquote data-soul="souls/night-owl.md" data-asks="I failed my exam today">That hurts. Nothing needs fixing tonight. Tell me about it, or don’t. Both are fine.</blockquote><figcaption>Night owl</figcaption></figure>
+  </div>
+</div>
+</section>
+
+<div class="cut down" style="--from:var(--s1)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-b"/><use href="#b-lit" stroke-dashoffset="-770"/></svg></div>
+
+<section class="page band" id="access" aria-labelledby="access-title">
+<div class="in">
+  <h2 id="access-title">Nobody gets in by accident.</h2>
+  <p class="lead">At first Lucy answers one person: you. Everybody else you let in yourself, one by one or by role. All the others get no answer at all, not even a no.</p>
+
+  <div class="levels">
+    <svg viewBox="0 0 400 432" preserveAspectRatio="xMinYMid" width="192" height="207" aria-hidden="true">
+      <g class="lines" fill="none" stroke="currentColor" stroke-width="2"><path d="M220 182L312 54H538M284 186L314 162H538M318 266L324 270H538M320 342L356 378H538"/></g>
+      <g transform="translate(200 216)">
+        <use href="#r5" transform="scale(.49)" style="fill:var(--s0)"/><use href="#r4" transform="scale(.47)" fill="#0F4A38"/><use href="#r3" transform="scale(.44)" fill="#14604A"/><use href="#r2" transform="scale(.36)" fill="#1B7A57"/>
+        <g fill="none" stroke-linecap="round"><use href="#r5" transform="scale(.435)" stroke="#14604A" stroke-width="11" stroke-dasharray="150 46 90 46 220 46 60 46"/><use href="#r4" transform="scale(.4)" stroke="#1B7A57" stroke-width="12" stroke-dasharray="120 50 60 50 180 50"/><use href="#r3" transform="scale(.355)" stroke="#2A8B66" stroke-width="13" stroke-dasharray="80 50 150 50 54 50"/></g>
+        <circle r="96" fill="url(#glow)"/>
+      </g>
+      <use href="#lucy" x="165" y="172" width="70" height="83"/>
+      <g class="lines" clip-path="url(#in-slice)"><path d="M220 182L312 54H538M284 186L314 162H538M318 266L324 270H538M320 342L356 378H538" fill="none" stroke="#FFF6DE" stroke-width="2"/></g>
+      <g class="lines" fill="#FFF6DE"><circle cx="220" cy="182" r="5"/><circle cx="284" cy="186" r="5"/><circle cx="318" cy="266" r="5"/><circle cx="320" cy="342" r="5"/></g>
+    </svg>
+    <ol role="list">
+      <li><h3>You, the owner</h3><p>Everything. That it is you stands in a file on your computer, so nobody can become the owner in a chat.</p></li>
+      <li><h3>An admin</h3><p>What a member may, and more: teach Lucy about the server, see what your Malachite agents are doing and give them work.</p></li>
+      <li><h3>A member</h3><p>Ask, search the web, send files and voice messages, set reminders. A role can give this much and no more.</p></li>
+      <li><h3>Everybody else</h3><p>Silence. They can only see and delete what Lucy keeps about them: <code>/profile view</code>, <code>/profile delete</code>.</p></li>
+    </ol>
+  </div>
+
+  <figure class="slab card" style="--at:100% 100%" aria-label="Example: what Sam may do">
+    <div>
+      <p class="typed"><code class="long"><span>/access add</span> <span>who:@sam</span> <span>level:member</span> <span>for:7 days</span> <span>questions:10</span></code></p>
+      <h3>Sam</h3>
+      <p>A member until 23 December 2026, 18:30</p>
+      <p>10 questions a day, 3 used today</p>
+    </div>
+    <ul class="lights" role="list">
+      <li>Chat <span class="sr">is on</span></li><li>Web search <span class="sr">is on</span></li><li>Files <span class="sr">is on</span></li><li>Reminders <span class="sr">is on</span></li>
+      <li class="off">Knowledge <span class="sr">is off</span></li><li class="off">Status <span class="sr">is off</span></li><li class="off">Agents <span class="sr">is off</span></li>
+    </ul>
+  </figure>
+  <dl class="rules">
+    <div><dt>One light at a time</dt><dd>Whoever is let in may chat. The other six you give or take away one by one.</dd></div>
+    <div><dt>For as long as you like</dt><dd>An hour, a day, a week, a month, or for good.</dd></div>
+    <div><dt>Out means out</dt><dd><code>/access block</code> beats all their roles.</dd></div>
+    <div><dt>On record</dt><dd><code>/access log</code> shows who was given what, and what was done on your computer from Discord.</dd></div>
+    <div><dt>Checked by the program, not by the model</dt><dd>So nobody can talk Lucy into more than you gave them. A change counts at once: whoever you shut out does not even get the rest of an answer.</dd></div>
+  </dl>
+</div>
+</section>
+
+<div class="cut up" style="--to:var(--s0)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-a"/><use href="#a-lit" stroke-dashoffset="-590"/></svg></div>
+
+<section class="stone deep band" id="malachite" aria-labelledby="malachite-title">
+<div class="in remote">
+  <div>
+    <h2 id="malachite-title"><span>Your Mac works.</span> <span>You say yes from the&nbsp;bus.</span></h2>
+    <p class="lead">For people who work with Malachite and its coding agents: Lucy runs next to it on the same Mac and brings your agent to your phone.</p>
+  </div>
+  <figure class="phone" aria-label="Example: approving a command on the phone">
+    <p class="room">#lucy</p>
+    <div class="talk">
+      <div class="say"><b>You</b><div class="words"><p>the login page is broken on small phones. fix it and push a branch</p></div></div>
+      <div class="step"><p>⚙ Step 14: Bash · Run the tests · 6 min</p><p>All 212 pass. The button was wider than the screen, so</p><p class="keys"><span>Stop</span></p></div>
+      <div class="say lucy"><b>Lucy</b><div class="words"><p>⏳ <strong>Waiting for your approval</strong> to run a command:</p><code>git push origin login-fix</code><p class="keys"><span class="yes">Allow once</span> <span class="no">Deny</span></p></div></div>
+    </div>
+  </figure>
+  <div>
+    <div class="points">
+      <div><h3>Give it work</h3><p>Write to your agent as you would to a friend. Or start a new one with <code class="long">/spawn <span>task:add a health check</span></code>: you see the task once more and press a button.</p></div>
+      <div><h3>See how it goes</h3><p>One quiet message follows along: the step it is on, the last lines it wrote, and a Stop button.</p></div>
+      <div><h3>Say yes or no</h3><p>When it needs your approval, you get a message with the whole request: allow it once, or deny it. Nobody but you can press.</p></div>
+      <div><h3>It hears only you</h3><p>Nothing that others write reaches it: the model at the gateway answers them. As long as it answers you, nobody else can start agents, not even an admin. But in <code>#lucy</code> everybody you let in can read along.</p></div>
+    </div>
+    <p class="warn">So look after your Discord account: whoever gets into it can approve commands on your Mac. Turn on two-factor sign-in.</p>
+    <p class="small">A request too long for a message is answered in Malachite. It takes requests of the same kind together, so one yes can cover a second one. All of this was tried with a stand-in made from Malachite’s source and help texts, not yet with a running Malachite. More about it: <a href="../docs/features/your-malachite-agent.md">Your Malachite agent in Discord</a>.</p>
+  </div>
+</div>
+</section>
+
+<div class="cut down" style="--from:var(--s0)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-a"/><use href="#a-lit" stroke-dashoffset="-660"/></svg></div>
+
+<section class="page band" id="data" aria-labelledby="data-title">
+<div class="in">
+  <h2 id="data-title">Where your words go.</h2>
+  <div class="words-go">
+    <div class="home">
+      <svg viewBox="0 0 400 184" width="400" height="184" role="img" aria-label="Lucy at home on a computer. A few dashes leave it, and one of them is lit.">
+        <g fill="none" stroke-width="6" stroke-linecap="round"><path stroke="#2A8B66" stroke-dasharray="22 14 44 14 14 14" d="M284 52C316 52 330 34 358 34H396"/><path stroke="#1B7A57" stroke-dasharray="44 14 18 14 60 14" d="M284 118C316 118 330 136 358 136H396"/><path stroke="#1B7A57" d="M284 85H298M378 85H396"/><path stroke="#FFB938" d="M314 85H362"/></g>
+        <rect x="24" y="6" width="236" height="150" rx="16" fill="#08291F" stroke="#14604A" stroke-width="4"/>
+        <svg x="32" y="14" width="220" height="134" viewBox="-440 -290 880 536"><path fill="#0B3D2E" d="M-440-290H440V246H-440z"/><use href="#r5" fill="#0F4A38"/><use href="#r4" fill="#0B3D2E"/><use href="#r3" fill="#14604A"/><use href="#r2" fill="#1B7A57"/><g fill="none" stroke="#2A8B66" stroke-width="14" stroke-linecap="round"><use href="#r4" transform="scale(1.08)" stroke-dasharray="120 50 60 50 200 50"/><use href="#r3" transform="scale(1.1)" stroke-dasharray="80 50 150 50 54 50"/></g><circle r="290" fill="url(#glow)"/></svg>
+        <use href="#lucy" x="108" y="45" width="68" height="81"/>
+        <path fill="#14604A" d="M4 158H280V164Q280 178 264 178H20Q4 178 4 164z"/>
+      </svg>
+      <h3>This stays with you</h3>
+      <p>Every message Lucy has seen, also from people she does not answer, her reminders, what you taught her and who may do what. All of it is in Lucy’s own folder on your computer. There is no service behind her that could look in.</p>
+      <p>It is not encrypted: whoever can open that folder can read it. Delete a message in Discord and it is gone there too, if Lucy is running at that moment.</p>
+      <p>Lucy also keeps short notes on what people say about themselves, such as their role, interests and skills. Everybody can read and delete their own. Discord’s rules restrict such notes, so read <a href="../docs/privacy.md">the page on privacy</a> before you leave them on. <code>PROFILES=off</code> ends them.</p>
+    </div>
+    <div>
+      <h3>This leaves your computer</h3>
+      <dl class="goes">
+        <div><dt>What you ask</dt><dd>To Vercel’s AI Gateway and on to the provider of the model: your question, the messages that may answer it with the names of their writers, what Lucy was taught and has noted about people, and the pictures and files you sent along.</dd></div>
+        <div><dt>A voice message to Lucy</dt><dd>The same way, to the provider of the model that listens.</dd></div>
+        <div><dt>New messages, in batches</dt><dd>The same way, for the notes on people. Only while these are on.</dd></div>
+        <div><dt>A search on the web</dt><dd>To Parallel, a search engine: the search words, which the model writes. The chat itself does not go along.</dd></div>
+        <div><dt>A page she reads for you</dt><dd>To DeepSeek, which fetches it: the address.</dd></div>
+        <div><dt>What you write to your Malachite agent</dt><dd>To the provider of that agent’s model.</dd></div>
+      </dl>
+      <p class="policy">Unless you change it, only providers that promise not to train on your words get them. Vercel does not say whether that also binds the search engine and the page reader. With <code>DATA_POLICY=no-retention</code> only those that keep nothing get anything, and voice messages stay off until you name a model for them that fits.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<div class="cut up" style="--to:var(--s1)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-b"/><use href="#b-lit" stroke-dashoffset="-690"/></svg></div>
+
+<section class="stone mid band" id="run" aria-labelledby="run-title">
+<div class="in run">
+  <div>
+    <h2 id="run-title">Run your own.</h2>
+    <p class="lead">You need a computer that stays on, with Node.js 26 and git, and a Discord server you may manage. You copy a few commands into a terminal; you do not have to program. So far Lucy has only run on a Mac.</p>
+  </div>
+  <div>
+    <ol class="steps" role="list">
+      <li><h3>Two accounts, one key each</h3><p>At Discord you make an application: the account Lucy speaks with. At Vercel you make a key for the AI Gateway, which runs the model. The setup in the next step says where.</p></li>
+      <li><h3>Five lines in a terminal</h3>
+        <pre><code>git clone <i class="fill">&lt;address of this repository&gt;</i> lucy
+cd lucy
+npm install
+npm run setup
+npm start</code></pre>
+        <p>The setup asks one thing at a time, checks every answer and tells you where to click. It ends with the link that adds Lucy to your server. That link works for you alone.</p></li>
+      <li><h3>Two commands in your server</h3><p><code>/init</code> makes the channel <code>#lucy</code>, where nobody has to mention her. <code class="long"><span>/access add</span> <span>who:@friends</span> <span>level:member</span></code> lets everybody with that role in.</p></li>
+    </ol>
+    <p class="small">Every step in detail, and how to keep Lucy running: <a href="../docs/setup.md">Setting up</a>. What the setup asks and checks: <a href="../docs/features/setup-wizard.md">Setting the bot up</a>.</p>
+  </div>
+  <div class="bill">
+    <h2>What it costs</h2>
+    <dl>
+      <div><dt>Lucy</dt><dd>No price, no subscription. Nobody sends you a bill.</dd></div>
+      <div><dt>The model</dt><dd>By use, from the credit in your own account at Vercel: for every question, and for the notes on people while they are on. Pictures and long files make a question dearer.</dd></div>
+      <div><dt>Voice messages</dt><dd>Less than half a cent a minute.</dd></div>
+      <div><dt>Searches on the web</dt><dd>Free until 31 January 2027, then 5 dollars per 1,000.</dd></div>
+      <div><dt>Pages she reads</dt><dd>75 cents per 1,000.</dd></div>
+      <div class="sum"><dt>Together</dt><dd>It grows with every question. You set how many a day each person has, and <code>/usage</code> shows you who asked how much.</dd></div>
+    </dl>
+    <p class="fine">With voice, searches and pages, the answer of the model comes on top. Vercel’s prices of December 2026.</p>
+  </div>
+</div>
+</section>
+
+<div class="cut down" style="--from:var(--s1)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-b"/><use href="#b-lit" stroke-dashoffset="-900"/></svg></div>
+
+<section class="page band" id="questions" aria-labelledby="questions-title">
+<div class="in">
+  <h2 id="questions-title">Fair questions.</h2>
+  <div class="asked">
+    <div><h3>Does she join in everywhere?</h3><p>No. She answers when somebody mentions her, replies to her or uses a command, and in <code>#lucy</code>. Nothing else in the chat sets her off.</p></div>
+    <div><h3>Can she tell people what they may not read?</h3><p>She searches only the channels that the person asking can read. But an answer in a channel is read by everybody there. For your eyes only: <code class="long">/ask <span>question:who has the key?</span> <span>private:True</span></code>.</p></div>
+    <div><h3>Can she be wrong?</h3><p>Yes. A language model writes the answers, and it can misunderstand. But when she shows you a message, the program puts in the stored words itself, with the link, so you can check.</p></div>
+    <div><h3>Does she know what was said before she came?</h3><p>Yes. When somebody asks something in a channel for the first time, Lucy reads its history, the latest messages first.</p></div>
+    <div><h3>What if my computer is off?</h3><p>Then Lucy is away. Reminders that fell due come when she is back. Messages deleted meanwhile stay in her folder.</p></div>
+    <div><h3>Which model answers?</h3><p>The one you choose at the gateway. If you choose none, it is <code>tencent/hy4.1-flash</code>, and when that fails <code>anthropic/claude-haiku-5.5</code>.</p></div>
+    <div><h3>Can somebody else invite my Lucy?</h3><p>No. She does not even start while her Discord application is public.</p></div>
+    <div><h3>Does she have to be called Lucy?</h3><p>No. Her name and picture are those you give the application at Discord.</p></div>
+    <div><h3>How do I say goodbye?</h3><p>Stop her, remove her from your server and delete her folder. What the providers of the models have kept is up to them.</p></div>
+  </div>
+</div>
+</section>
+</main>
+
+<div class="cut up" style="--to:var(--s0)" aria-hidden="true"><svg viewBox="540 -14 360 186" preserveAspectRatio="xMidYMax meet" width="0" height="0"><use href="#wide-a"/><use href="#a-lit" stroke-dashoffset="-740"/></svg></div>
+
+<footer class="stone deep end">
+<div class="in">
+  <div class="night">
+    <svg viewBox="96 60 320 380" width="102" height="122" role="img" aria-label="The flame, asleep"><use href="#skin"/><use href="#heart"/><use href="#cheeks"/><path fill="none" stroke="#2B2110" stroke-width="8" stroke-linecap="round" d="M196 296q16 15 32 0M284 296q16 15 32 0M242 336q14 11 28 0"/></svg>
+    <div>
+      <p class="big">Light one for your server.</p>
+      <p><a class="button" href="../README.md">Start with the README</a></p>
+    </div>
+  </div>
+  <nav aria-label="Documents">
+    <ul class="docs">
+      <li><a href="../docs/setup.md">Setting up</a></li>
+      <li><a href="../docs/features/asking.md">Asking</a></li>
+      <li><a href="../docs/features/finding-messages.md">Finding messages</a></li>
+      <li><a href="../docs/features/catching-up.md">Catching up</a></li>
+      <li><a href="../docs/features/reminders.md">Reminders</a></li>
+      <li><a href="../docs/features/server-notes.md">Server notes</a></li>
+      <li><a href="../docs/features/pictures-files-voice.md">Pictures, files and voice</a></li>
+      <li><a href="../docs/features/web.md">The web</a></li>
+      <li><a href="../docs/features/personality.md">Personality</a></li>
+      <li><a href="../docs/features/permissions.md">Who may do what</a></li>
+      <li><a href="../docs/malachite.md">With Malachite</a></li>
+      <li><a href="../docs/privacy.md">Privacy</a></li>
+      <li><a href="../SECURITY.md">Security</a></li>
+    </ul>
+  </nav>
+  <p class="small">Lucy is not made or endorsed by Discord. This page has no scripts and loads nothing from anywhere else.</p>
+</div>
+</footer>
+</body>
+</html>

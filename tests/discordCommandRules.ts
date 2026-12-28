@@ -41,13 +41,34 @@ const option = z.object({
 /** One option as Discord takes it. */
 type Option = z.infer<typeof option>;
 
-const command = z.object({
+const permissions = z.string().regex(/^\d+$/, 'permissions: a bit set as text').nullish();
+
+/** What people type: `/` and a name. */
+const slashCommand = z.object({
   type: z.literal(1),
   name,
   description,
   options: z.array(option).optional(),
-  default_member_permissions: z.string().regex(/^\d+$/, 'permissions: a bit set as text').nullish(),
+  default_member_permissions: permissions,
 });
+
+/** An entry of the menu of a person (2) or of a message (3). */
+const menu = z.object({
+  type: z.literal([2, 3]),
+  name: z.string().trim().min(1, 'name: empty').max(32, 'name: over 32 characters'),
+  description: z.literal('', 'description: a menu has none').optional(),
+  options: z.array(z.never('options: a menu has none')).optional(),
+  default_member_permissions: permissions,
+});
+
+const command = z.discriminatedUnion('type', [slashCommand, menu]);
+
+/** The most of each kind a server can have, and what to call them. */
+const MOST: ReadonlyMap<number, { most: number; kind: string }> = new Map([
+  [1, { most: 100, kind: 'commands' }],
+  [2, { most: 15, kind: 'menus of people' }],
+  [3, { most: 15, kind: 'menus of messages' }],
+]);
 
 /** Whether no two have the same name. */
 function distinct(entries: readonly { name: string }[]): boolean {
@@ -106,9 +127,13 @@ export function refusedByDiscord(body: unknown): string[] {
     return parsed.error.issues.map((issue): string => `${issue.path.join('.')}: ${issue.message}`);
   }
   const found: string[] = [];
-  if (parsed.data.length > 100) found.push('over 100 commands');
-  if (!distinct(parsed.data)) found.push('two commands of one name');
+  for (const [type, { most, kind }] of MOST) {
+    const entries = parsed.data.filter((entry): boolean => entry.type === type);
+    if (entries.length > most) found.push(`over ${most} ${kind}`);
+    if (!distinct(entries)) found.push(`two ${kind} of one name`);
+  }
   for (const entry of parsed.data) {
+    if (entry.type !== 1) continue;
     found.push(...problems(entry.options ?? [], `/${entry.name}`, 'command'));
     if (length(entry) > 8000) found.push(`/${entry.name}: over 8000 characters`);
   }

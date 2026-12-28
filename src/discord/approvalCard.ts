@@ -16,6 +16,12 @@ function written(heading: string, { detail, reason }: Approval, note = ''): Pick
   return shown(`${heading}${why}${note}`, '', visible(detail), 'request.txt');
 }
 
+/** A request that waits for no answer any more, under what became of it. */
+function settled(heading: string, approval: Approval): Reply {
+  const { content } = written(heading, approval);
+  return { content, components: [], allowed_mentions: NO_MENTIONS };
+}
+
 /**
  * Asks the owner to allow or deny what the agent wants to do. It has buttons only when the message shows all of it,
  * word for word; anything longer, or with a part blanked out, is left to be answered in Malachite.
@@ -52,6 +58,15 @@ export function approvalCard(approval: Approval): Reply {
  * @returns What the message now says.
  */
 export function decidedCard(approval: Approval, allowed: boolean): Reply {
-  const { content } = written(`${allowed ? '✅ Allowed' : '❌ Denied'}: to ${approval.action}`, approval);
-  return { content, components: [], allowed_mentions: NO_MENTIONS };
+  return settled(`${allowed ? '✅ Allowed' : '❌ Denied'}: to ${approval.action}`, approval);
+}
+
+/**
+ * Writes a request anew that waits for no answer any more, because the agent was stopped, without its buttons.
+ *
+ * @param approval The request.
+ * @returns What the message now says.
+ */
+export function withdrawnCard(approval: Approval): Reply {
+  return settled(`⏹ Stopped before you answered: to ${approval.action}`, approval);
 }

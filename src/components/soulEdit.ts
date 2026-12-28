@@ -2,6 +2,7 @@ import { MessageFlags, Middlewares, ModalCommand, type ModalContext } from 'seyf
 import { z } from 'zod';
 import { explain } from '../discord/explain';
 import { NO_MENTIONS } from '../discord/reply';
+import { changedCard, type SoulCard } from '../discord/soulCards';
 import { SOUL_FIELD, SOUL_FORM } from '../discord/soulForm';
 import { Refusal } from '../refusal';
 
@@ -19,16 +20,16 @@ export default class SoulEdit extends ModalCommand {
    * @returns Once it is answered.
    */
   async run(ctx: ModalContext): Promise<void> {
-    let outcome: string;
+    let outcome: SoulCard | { content: string };
     try {
       const form = formSchema.safeParse({ [SOUL_FIELD]: ctx.getInputValue(SOUL_FIELD, true) });
       if (!form.success) throw new Refusal('The form did not send a text. Open it again with /soul edit.');
       // Saving checks the sender too: they need not be whoever opened the form.
-      await ctx.client.services.soul.save(ctx.author.id, form.data[SOUL_FIELD]);
-      outcome = 'Saved. The next answer uses it.';
+      const change = await ctx.client.services.soul.save(ctx.author.id, form.data[SOUL_FIELD]);
+      outcome = changedCard('Saved.', change);
     } catch (error) {
-      outcome = explain(ctx.client.logger, error);
+      outcome = { content: explain(ctx.client.logger, error) };
     }
-    await ctx.write({ content: outcome, flags: MessageFlags.Ephemeral, allowed_mentions: NO_MENTIONS });
+    await ctx.write({ ...outcome, flags: MessageFlags.Ephemeral, allowed_mentions: NO_MENTIONS });
   }
 }

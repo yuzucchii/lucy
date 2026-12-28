@@ -1,21 +1,12 @@
 import { z } from 'zod';
 import { Refusal } from '../refusal';
-
-/** The application the token belongs to. */
-const APPLICATION_URL = 'https://discord.com/api/v10/applications/@me';
-/** The form Discord asks clients of its API to identify themselves in. */
-const USER_AGENT = 'DiscordBot (https://seyfert.dev, 1.0.0)';
+import type { WebRequest } from '../webAnswer';
+import { askApplication } from './ownApplication';
 
 const applicationSchema = z.object({
   bot_public: z.boolean(),
   interactions_endpoint_url: z.string().nullish(),
 });
-
-/** How the question is sent: `fetch`, or a stand-in for it. */
-export type FetchApplication = (
-  url: string,
-  init: { headers: Record<string, string> },
-) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
 
 const PUBLIC_BOT = [
   'The bot did not start: its Discord application is public, so anyone could add it to their server.',
@@ -37,27 +28,30 @@ const ENDPOINT_SET = [
  * cannot be found out, it does not start either.
  *
  * @param token The bot's token.
- * @param fetchApplication How Discord is asked.
+ * @param request How Discord is asked.
  * @param start Starts the bot.
  * @returns Once it has started. Throws a {@link Refusal} that says what to do when it is not started.
  */
 export async function startIfApplicationFits(
   token: string,
-  fetchApplication: FetchApplication,
+  request: WebRequest,
   start: () => Promise<void>,
 ): Promise<void> {
-  const response = await fetchApplication(APPLICATION_URL, {
-    headers: { authorization: `Bot ${token}`, 'user-agent': USER_AGENT },
-  });
-  if (response.status === 401) {
-    throw new Refusal('The bot did not start: Discord rejected the token. Check DISCORD_API_KEY in .env.');
-  }
-  if (!response.ok) {
+  const answer = await askApplication(token, request);
+  if (answer.status === undefined) {
     throw new Refusal(
-      `The bot did not start: Discord did not say whether its application is public (HTTP ${response.status}).`,
+      `The bot did not start: it could not reach Discord (${answer.why}). Check the internet connection, then start it again.`,
     );
   }
-  const application = applicationSchema.safeParse(await response.json());
+  if (answer.status === 401) {
+    throw new Refusal('The bot did not start: Discord rejected the token. Check DISCORD_API_KEY in .env.');
+  }
+  if (answer.status !== 200) {
+    throw new Refusal(
+      `The bot did not start: Discord did not say whether its application is public (HTTP ${answer.status}).`,
+    );
+  }
+  const application = applicationSchema.safeParse(answer.body);
   if (!application.success) {
     throw new Refusal('The bot did not start: Discord did not say whether its application is public.');
   }

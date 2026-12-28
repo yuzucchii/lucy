@@ -1,4 +1,6 @@
-import type { ToolResult } from './client';
+import { Refusal } from '../refusal';
+import { type Remembered, remembered } from '../remembered';
+import { OFFER_MEMORY, type ToolResult } from './client';
 import { Program } from './program';
 
 /** How to run the `mlc` command line. */
@@ -13,6 +15,8 @@ export interface MlcCliOptions {
   timeoutMs?: number;
   /** The most bytes kept of what it prints. */
   maxBytes?: number;
+  /** The clock the age of the remembered help is told by, in milliseconds; the system's when absent. */
+  now?: () => number;
 }
 
 /** What a run of `mlc` gave. */
@@ -23,6 +27,8 @@ export interface MlcResult extends ToolResult {
 
 /** The exit code `mlc` gives for a command line it does not understand. */
 const USAGE_EXIT = 2;
+/** Told when `mlc --help` fails, also in the prompt of people who may not see what `mlc` prints. */
+const HELP_FAILED = '`mlc --help` failed. Running it in a terminal shows why.';
 
 /**
  * Runs the real `mlc` program. It never starts the daemon.
@@ -32,16 +38,47 @@ const USAGE_EXIT = 2;
 export class MlcCli {
   /** `mlc` as a program of the host. */
   private readonly program: Program;
+  /** What `mlc --help` last printed. */
+  private readonly overview: Remembered<string>;
 
   /**
    * @param options How to run `mlc`.
    */
-  constructor(options: MlcCliOptions) {
+  constructor({ now, ...options }: MlcCliOptions) {
     this.program = new Program({
       ...options,
       set: { NO_COLOR: '1', MLC_NO_AUTOSTART: '1' },
       notStarted: 'Could not run `mlc`. Set MALACHITE_MLC_PATH to the program.',
     });
+    this.overview = remembered(
+      async (): Promise<string> => {
+        const { text, isError } = await this.run(['--help']);
+        if (isError) throw new Refusal(HELP_FAILED, { cause: text });
+        return text;
+      },
+      { ...OFFER_MEMORY, now },
+    );
+  }
+
+  /**
+   * Says which commands there are. It is remembered for a while ({@link OFFER_MEMORY}).
+   *
+   * @returns What `mlc --help` prints. Rejects with a {@link Refusal} when that fails, whose `cause` alone
+   *   has what was printed.
+   */
+  help(): Promise<string> {
+    return this.overview.get();
+  }
+
+  /**
+   * Runs `mlc --help` in the background, so that the first question need not wait for it.
+   *
+   * @param onFailure Told why, in one line that is safe to log, when that fails, or later when the remembered help cannot
+   *   be renewed. It must not throw.
+   * @returns Nothing.
+   */
+  warm(onFailure: (line: string) => void): void {
+    this.overview.warm(onFailure);
   }
 
   /**

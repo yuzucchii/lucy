@@ -1,0 +1,5 @@
+{
+  // The linter and editors read the settings for a file from the nearest file of this name.
+  "extends": "../tsconfig.check.json",
+  "include": ["../src", "."]
+}

@@ -23,15 +23,15 @@ function validate<Output>(schema: z.ZodType<Output>, input: unknown): Output {
  * Searches the messages of some channels of a server, newest first.
  *
  * @param db The connection.
- * @param input The FTS5 query, the server, the readable channels and the most ids to return.
+ * @param input The FTS5 query, the server, the readable channels, what else has to fit and the most ids to return.
  * @returns The ids of the matching messages.
  */
 export async function searchMessageIds(
   db: Prisma.TransactionClient,
   input: SearchMessageIdsInput,
 ): Promise<string[]> {
-  const { match, guildId, channelIds, limit } = validate(searchMessageIdsInputSchema, input);
-  return matchMessageIds(db, match, guildId, channelIds, limit);
+  const { match, guildId, channelIds, limit, ...filter } = validate(searchMessageIdsInputSchema, input);
+  return matchMessageIds(db, match, guildId, channelIds, limit, filter);
 }
 
 /**

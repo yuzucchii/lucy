@@ -4,8 +4,9 @@ import { CLI_TOOL, readCliArguments } from './cliTool';
 import type { ProposedCall } from './toolLoop';
 
 /**
- * What an admin may do in Malachite: read its status, and start or message agents after their own confirmation.
- * Everything else is the owner's, so this lists what is allowed and refuses the rest, known or not.
+ * What others than the owner may do in Malachite, admins above all: read its status with the permission `status`, and
+ * with `agents` start or message agents after their own confirmation. Everything else is the owner's, so this lists
+ * what is allowed and refuses the rest, known or not.
  */
 
 /** The commands of `mlc` that only report how things stand. */
@@ -24,7 +25,7 @@ export const STATUS_COMMANDS: readonly (readonly string[])[] = [
 const STATUS_TOOLS: ReadonlySet<string> = new Set(['list_channels', 'list_children', 'workflow_status']);
 
 /**
- * The MCP tools that give an agent work, with the arguments an admin may set. Strict: an argument that is not named
+ * The MCP tools that give an agent work, with the arguments that may be set. Strict: an argument that is not named
  * here, such as a model, refuses the call.
  */
 const WORK_TOOLS: Readonly<Record<string, z.ZodType>> = {
@@ -32,8 +33,8 @@ const WORK_TOOLS: Readonly<Record<string, z.ZodType>> = {
   post_message: z.strictObject({ text: z.string(), channel: z.string().optional(), thread: z.string().optional() }),
 };
 
-const REFUSED = 'Only the owner of this bot may run that. An admin can read the status, and start or message agents.';
-const REFUSED_WITHOUT_WORK = 'Only the owner of this bot may run that. An admin can read the status.';
+const REFUSED = 'Only the owner of this bot may run that. You can read the status, and start or message agents.';
+const REFUSED_WITHOUT_WORK = 'Only the owner of this bot may run that. You can read the status.';
 
 /**
  * Says whether a command of `mlc` only reports how things stand.
@@ -50,10 +51,10 @@ export function isStatusCommand(args: readonly string[]): boolean {
 }
 
 /**
- * Says whether an admin is given an MCP tool at all.
+ * Says whether someone who may read the status is given an MCP tool at all.
  *
  * @param tool The tool's name.
- * @param givesWork Whether admins of this bot may start and message agents.
+ * @param givesWork Whether they may start and message agents too.
  * @returns Whether they are.
  */
 export function adminMayUse(tool: string, givesWork = true): boolean {
@@ -61,11 +62,11 @@ export function adminMayUse(tool: string, givesWork = true): boolean {
 }
 
 /**
- * Says what happens to a call made for an admin.
+ * Says what happens to a call made for someone who may read the status.
  *
  * @param call The tool and its arguments.
- * @param givesWork Whether admins of this bot may start and message agents.
- * @returns Whether it runs, needs the admin's confirmation or is refused.
+ * @param givesWork Whether they may start and message agents too.
+ * @returns Whether it runs, needs their confirmation or is refused.
  */
 export function adminVerdict({ tool, args }: ProposedCall, givesWork = true): Verdict {
   const refused: Verdict = { kind: 'refused', reason: givesWork ? REFUSED : REFUSED_WITHOUT_WORK };

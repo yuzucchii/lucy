@@ -8,7 +8,7 @@ import { adminVerdict } from '../src/malachite/adminPolicy';
 import { classifyCommand } from '../src/malachite/cliPolicy';
 import { cliTool, readCliArguments } from '../src/malachite/cliTool';
 import { PUSH_DEFINITION } from '../src/malachite/push';
-import { SHELL_DEFINITION } from '../src/malachite/shell';
+import { shellDefinition } from '../src/malachite/shell';
 import { loadSkills, parseSkill, selectSkills, type Skill, type SkillRequest } from '../src/skills';
 import { ALICE, BOB, OWNER, setup, type TestWorld } from './fakeDiscord';
 import { type FakeMalachite, fakeMalachite, readCard } from './fakeMalachite';
@@ -41,7 +41,8 @@ const MCP_ARGUMENTS: Readonly<Record<string, { takes: readonly string[]; needs: 
 const ownSchema = z.object({ properties: z.record(z.string(), z.unknown()), required: z.array(z.string()) });
 
 function argumentsOf(tool: string): { takes: readonly string[]; needs: readonly string[] } | undefined {
-  const own = [cliTool(''), PUSH_DEFINITION, SHELL_DEFINITION].find((definition) => definition.name === tool);
+  const shell = shellDefinition({ cli: true, malachite: true });
+  const own = [cliTool(''), PUSH_DEFINITION, shell].find((definition) => definition.name === tool);
   if (!own) return MCP_ARGUMENTS[tool];
   const { properties, required } = ownSchema.parse(own.inputSchema);
   return { takes: Object.keys(properties), needs: required };
@@ -139,6 +140,15 @@ describe('choosing skills', () => {
     expect(chosen({ text: 'spawn an agent' })).toContain('owner-agents');
   });
 
+  test('leaves reminders to the reminder tool, which is no timetable of Malachite', () => {
+    expect(chosen({ text: 'remind me tomorrow to call home' })).toEqual(['owner-basics']);
+    // A word such as "every" can still call for the guide to timetables, which then sends reminders elsewhere.
+    expect(chosen({ text: 'remind me every day to stretch' })).toContain('owner-automation');
+    expect(skills.find(({ name }: Skill): boolean => name === 'owner-automation')?.text).toContain(
+      'To remind a person of something, use `set_reminder`',
+    );
+  });
+
   test('matches a keyword only where a word starts', () => {
     // "tell" and "ask" are keywords; neither starts a word here.
     expect(chosen({ text: 'intelligent basket' })).toEqual(['owner-basics']);
@@ -168,7 +178,7 @@ describe('choosing skills', () => {
 });
 
 describe('the skills in the prompt', () => {
-  const HEADING = 'How to use your tools.';
+  const HEADING = 'Guides to your tools.';
   let world: TestWorld | undefined;
   let malachite: FakeMalachite;
 
@@ -208,7 +218,8 @@ describe('the skills in the prompt', () => {
   test("give an admin the admin's guide alone, and a call of theirs still waits", async () => {
     const { world, system } = await asked('post hello and push to github', BOB);
 
-    expect(system).toContain('Nothing else is open to this person');
+    expect(system).toContain(HEADING);
+    expect(system).toContain('Nothing else in Malachite is open to this person');
     expect(system).not.toContain('git_push');
     expect(system).not.toContain('`mlc cat` only manages projects');
     expect(malachite.calls()).toEqual([]);

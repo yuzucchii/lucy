@@ -14,6 +14,54 @@ export function excerpt(text: string): string {
   return text.length > EXCERPT ? `${text.slice(0, EXCERPT).toWellFormed()}…` : text;
 }
 
+/**
+ * Closes a code block that a text leaves open: Discord shows an open one as plain text with its backticks.
+ *
+ * @param text A text that ends early.
+ * @returns The text, with a last line that closes the block if one is open.
+ */
+export function closeCodeBlock(text: string): string {
+  const fences = text.split('```').length - 1;
+  if (fences % 2 === 0) return text;
+  const lastLine = text.slice(text.lastIndexOf('\n') + 1);
+  return `${text}${lastLine ? '\n' : ''}${lastLine.startsWith('> ') ? '> ' : ''}\`\`\``;
+}
+
+/**
+ * What Discord reads as one piece, from its start on: an escaped mark, a code block, code in a line, and a spoiler. What
+ * begins first counts, so `||` in code hides nothing. A row of backticks is looked at from its first one only: tried
+ * from each, a long row of them would take forever.
+ */
+const PIECE = /\\[^0-9A-Za-z\s]|```[\s\S]+?```|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<spoiler>\|\|[\s\S]+?\|\|)/g;
+
+/**
+ * Closes a spoiler that the end of a cut text falls into: Discord shows one without its end to everybody.
+ *
+ * @param start The start of a text, with what was added to it since.
+ * @param whole The whole text, which says whether something is a spoiler.
+ * @param cut How many characters of the whole text the start has.
+ * @returns The start, with the end of the spoiler if there is one to close.
+ */
+export function closeSpoiler(start: string, whole: string, cut: number): string {
+  for (const { index, 0: piece, groups } of whole.matchAll(PIECE)) {
+    if (index >= cut) break;
+    // Before both of its bars are there nothing of it is shown.
+    if (groups?.spoiler !== undefined && index + 2 <= cut && cut < index + piece.length) return `${start}||`;
+  }
+  return start;
+}
+
+/**
+ * The start of a message as {@link excerpt} gives it, with the code block and the spoiler closed that it ends in.
+ *
+ * @param text The text of the message.
+ * @returns At most its first 200 characters, and what closes them.
+ */
+export function closedExcerpt(text: string): string {
+  // The spoiler last: a code block can be inside one, and nothing in a code block is one.
+  return closeSpoiler(closeCodeBlock(excerpt(text)), text, EXCERPT);
+}
+
 /** An opening or closing code fence, possibly inside a quote. */
 const FENCE = /^(> )?```([^`\s]*)/;
 

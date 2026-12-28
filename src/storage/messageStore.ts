@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Database } from '../database';
 import type { Prisma } from '../generated/prisma/client';
 import { type Channel, getChannelsByGuild, getThreadIds, hasChannel, removeChannels, saveChannel } from '../models/channel';
@@ -11,9 +12,17 @@ import {
 } from '../models/channelSync';
 import { getDeletedMessageIds, rememberDeletedMessages } from '../models/deletedMessage';
 import {
+  type FindMessagesAroundInput,
   getMessage,
+  getMessageAuthorNames,
+  getMessageCountOfAuthor,
+  getMessageIdsOfAuthor,
+  getMessagesAround,
   getRecentMessages,
+  listMessages,
+  type ListMessagesInput,
   type Message,
+  type MessageAuthorName,
   removeChannelMessages,
   removeMessages,
   type SaveMessageInput,
@@ -26,6 +35,58 @@ import { deletions } from '../search/text';
 
 /** A message as the bot stores and reads it. */
 export type StoredMessage = SaveMessageInput;
+
+/** Which messages to list. Every filter but the channels may be left out, and all that are given must fit. */
+export type MessageFilter = ListMessagesInput;
+
+/** How far to read on each side of a message. */
+export type AroundReach = Pick<FindMessagesAroundInput, 'before' | 'after'>;
+
+/** What is new in some channels. */
+export interface SinceRequest {
+  /** The channels to read. None: nothing is found. */
+  readonly channelIds: readonly string[];
+  /** Only messages newer than this id, which need not be one of a stored message. */
+  readonly afterId: string;
+  /** The most messages to read; the latest are kept. */
+  readonly limit: number;
+}
+
+/** The latest message of someone. */
+export interface LatestOfRequest {
+  /** The channels to look in. None: nothing is found. */
+  readonly channelIds: readonly string[];
+  /** Who wrote it. */
+  readonly authorId: string;
+  /** Only messages older than this id. */
+  readonly beforeId?: string;
+}
+
+/** Someone who wrote stored messages. */
+export interface MessageAuthor {
+  /** Their Discord user id. */
+  readonly id: string;
+  /** The names they wrote under, the one they used last first. */
+  readonly names: readonly string[];
+  /** The latest of their messages. */
+  readonly latestId: string;
+}
+
+/** How many messages of someone are stored. */
+export interface AuthorTally {
+  /** Those of the server asked about. */
+  readonly here: number;
+  /** Those of all other servers. */
+  readonly elsewhere: number;
+}
+
+/** What came of removing all messages of someone. */
+export interface AuthorRemoval {
+  /** How many were removed. */
+  readonly removed: number;
+  /** Whether none is left. False when it was ended early. */
+  readonly complete: boolean;
+}
 
 /** What is needed to check later who may read a channel. */
 export interface ChannelInfo {
@@ -53,6 +114,12 @@ export interface SyncState {
 const MAX_VOCABULARY_WORD = 32;
 /** Shorter words have too many neighbours at one typo's distance for correction to help. */
 const MIN_CORRECTABLE_WORD = 4;
+
+/**
+ * How many messages of someone are removed in one go. Everything else that needs the database waits for that long: about
+ * a hundredth of a second.
+ */
+const REMOVED_AT_ONCE = 200;
 
 /** Drops what only the database needs. */
 function toStored(message: Message): StoredMessage {
@@ -127,6 +194,45 @@ export class MessageStore {
   }
 
   /**
+   * Counts the messages someone wrote.
+   *
+   * @param authorId Who wrote them.
+   * @param guildId The server that is counted by itself.
+   * @returns How many of them are stored.
+   */
+  async tallyOf(authorId: string, guildId: string): Promise<AuthorTally> {
+    return this.database.run(async (db: Prisma.TransactionClient): Promise<AuthorTally> => {
+      const here = await getMessageCountOfAuthor(db, { authorId, guildId });
+      return { here, elsewhere: (await getMessageCountOfAuthor(db, { authorId })) - here };
+    });
+  }
+
+  /**
+   * Removes everything someone wrote, in every server, for good. It goes in small parts, each written by itself, and
+   * whoever else needs the database has their turn between them. What is removed stays so when a later part fails or the
+   * bot ends, and removing again goes on with the rest.
+   *
+   * @param authorId Who wrote it.
+   * @param signal Ends it early, after the part that is under way.
+   * @returns What came of it. Rejects when a part cannot be removed.
+   */
+  async deleteAllOf(authorId: string, signal?: AbortSignal): Promise<AuthorRemoval> {
+    let removed = 0;
+    while (!signal?.aborted) {
+      const count = await this.database.transaction(async (db: Prisma.TransactionClient): Promise<number> => {
+        const ids = await getMessageIdsOfAuthor(db, { authorId, limit: REMOVED_AT_ONCE });
+        await rememberDeletedMessages(db, { ids });
+        return removeMessages(db, { ids });
+      });
+      if (!count) return { removed, complete: true };
+      removed += count;
+      // The database answers without leaving the thread, so that nothing else would be heard before the end.
+      await nextTurn();
+    }
+    return { removed, complete: false };
+  }
+
+  /**
    * Removes a deleted channel, including the threads under it.
    *
    * @param channelId The channel.
@@ -165,6 +271,69 @@ export class MessageStore {
       getRecentMessages(db, { channelId, limit }),
     );
     return messages.map(toStored);
+  }
+
+  /**
+   * Reads what was written around a message in its channel.
+   *
+   * @param messageId The message in the middle. Whoever is shown the result must be able to read its channel.
+   * @param reach The most messages to read on each side of it.
+   * @returns The messages and the one in the middle, oldest first. None when that one is not stored.
+   */
+  async around(messageId: string, { before, after }: AroundReach): Promise<StoredMessage[]> {
+    const messages = await this.database.run((db: Prisma.TransactionClient) =>
+      getMessagesAround(db, { id: messageId, before, after }),
+    );
+    return messages.map(toStored);
+  }
+
+  /**
+   * Reads the latest messages of some channels that fit a filter, or the earliest.
+   *
+   * @param filter The channels, what else has to fit, and the most messages to read.
+   * @returns The messages, oldest first.
+   */
+  async list(filter: MessageFilter): Promise<StoredMessage[]> {
+    if (!filter.channelIds.length) return [];
+    const messages = await this.database.run((db: Prisma.TransactionClient) => listMessages(db, filter));
+    return messages.map(toStored);
+  }
+
+  /**
+   * Lists everybody who wrote in some channels.
+   *
+   * @param channelIds The channels. None: nobody is found.
+   * @returns Who they are, whoever wrote last first. What they wrote elsewhere is not looked at.
+   */
+  async authorsIn(channelIds: readonly string[]): Promise<MessageAuthor[]> {
+    if (!channelIds.length) return [];
+    const found = await this.database.run((db: Prisma.TransactionClient) => getMessageAuthorNames(db, { channelIds }));
+    const byId = Map.groupBy(found, ({ authorId }: MessageAuthorName): string => authorId);
+    return [...byId].map(([id, [latest, ...earlier]]: [string, MessageAuthorName[]]): MessageAuthor => ({
+      id,
+      names: [latest, ...earlier].map(({ authorName }: MessageAuthorName): string => authorName),
+      latestId: latest.latestId,
+    }));
+  }
+
+  /**
+   * Reads what is new in some channels.
+   *
+   * @param request The channels, the message after which it is new, and the most messages to read.
+   * @returns The latest of the new messages, oldest first.
+   */
+  async since({ channelIds, afterId, limit }: SinceRequest): Promise<StoredMessage[]> {
+    return this.list({ channelIds, afterId, limit });
+  }
+
+  /**
+   * Reads the latest message someone wrote in some channels.
+   *
+   * @param request The channels, the author and, if wanted, the message before which it was written.
+   * @returns The message, or undefined.
+   */
+  async latestOf({ channelIds, authorId, beforeId }: LatestOfRequest): Promise<StoredMessage | undefined> {
+    return (await this.list({ channelIds, authorIds: [authorId], beforeId, limit: 1 }))[0];
   }
 
   /**

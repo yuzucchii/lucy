@@ -1,9 +1,11 @@
 import { ComponentCommand, type ComponentContext, MessageFlags, Middlewares } from 'seyfert';
 import { z } from 'zod';
-import { failureMessage } from '../chat';
+import type { AnswerHooks } from '../answer';
+import { actorOf } from '../discord/actor';
+import { followupPlace, showAnswer } from '../discord/answering';
 import { CONFIRM_BUTTON } from '../discord/confirmCard';
 import { explain } from '../discord/explain';
-import { NO_MENTIONS, type Reply } from '../discord/reply';
+import { NO_MENTIONS } from '../discord/reply';
 import { splitMessage } from '../discord/split';
 import type { Confirmed } from '../malachite/gate';
 import { Refusal } from '../refusal';
@@ -26,7 +28,7 @@ function outcomeOf(confirmed: Confirmed): string {
   return more.length ? `${start}\n…` : start;
 }
 
-@Middlewares(['adminsOnly'])
+@Middlewares(['needsStatus'])
 /** The buttons under a proposed agent task or tool call. */
 export default class MalachiteConfirm extends ComponentCommand {
   /** Only presses of buttons come here. */
@@ -36,10 +38,17 @@ export default class MalachiteConfirm extends ComponentCommand {
 
   /**
    * @param ctx The pressed button.
-   * @returns Once the proposal is run or dropped, the card says so, and the model has gone on.
+   * @returns Once the proposal is run or dropped, the card says so, and what the model says to it stands below.
    */
   async run(ctx: ComponentContext<'Button'>): Promise<void> {
-    const { gate } = ctx.client.services;
+    const { client, channelId } = ctx;
+    const { gate, access } = client.services;
+    const actor = actorOf(ctx);
+    // Who may no longer use the bot by the time something can be said is told nothing, as anywhere else.
+    const isHeard = (): boolean => access.can(actor, 'chat');
+    // As private as the card: an answer to `/ask private` stays so.
+    const isPrivate = Boolean((ctx.interaction.message.flags ?? 0) & MessageFlags.Ephemeral);
+    const place = followupPlace(ctx, isPrivate);
     // Answers Discord in time; a call can take longer than it waits.
     await ctx.deferUpdate();
     let confirmed: Confirmed;
@@ -54,25 +63,26 @@ export default class MalachiteConfirm extends ComponentCommand {
       }
       confirmed = await gate.confirm(ctx.author.id, id);
     } catch (error) {
-      const content = explain(ctx.client.logger, error);
-      ctx.client.logger.warn(`Confirm button: ${content}`);
-      await ctx.followup({ content, flags: MessageFlags.Ephemeral, allowed_mentions: NO_MENTIONS });
+      const content = explain(client.logger, error);
+      client.logger.warn(`Confirm button: ${content}`);
+      if (isHeard()) await ctx.followup({ content, flags: MessageFlags.Ephemeral, allowed_mentions: NO_MENTIONS });
       // A card whose proposal is gone has no use for its buttons. Anyone else's press leaves it as it was.
       if (!parts.success || !gate.isPending(parts.data[2])) await ctx.editResponse({ components: [] });
+      return;
+    }
+    if (!isHeard()) {
+      await ctx.editResponse({ components: [] });
       return;
     }
     await ctx.editResponse({ content: outcomeOf(confirmed), components: [], allowed_mentions: NO_MENTIONS });
     if (confirmed.kind === 'spawned') return;
 
-    let replies: Reply[];
-    try {
-      replies = await confirmed.resume(confirmed.result);
-    } catch (error) {
-      ctx.client.logger.error(`Could not go on after ${confirmed.tool}:`, error);
-      replies = [{ content: failureMessage(error), allowed_mentions: NO_MENTIONS }];
-    }
-    // As private as the card: an answer to `/ask private` stays so.
-    const flags = (ctx.interaction.message.flags ?? 0) & MessageFlags.Ephemeral ? MessageFlags.Ephemeral : undefined;
-    for (const reply of replies) await ctx.followup({ ...reply, flags });
+    const { tool, result, resume } = confirmed;
+    await showAnswer(client, {
+      what: `the card of ${tool}`,
+      asker: actor,
+      place: { ...place, typing: isPrivate ? undefined : () => client.channels.typing(channelId) },
+      give: (hooks: AnswerHooks) => resume(result, actor, hooks),
+    });
   }
 }

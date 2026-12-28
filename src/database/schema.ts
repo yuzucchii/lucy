@@ -1,7 +1,8 @@
 /**
  * The SQL that creates the database. Prisma cannot express FTS5 tables, triggers or generated columns, so the
  * bot creates them itself, and `prisma/schema.prisma` only describes what is made here. Every statement is
- * harmless on a database that already has the object: an existing database is never altered.
+ * harmless on a database that already has the object, and leaves it as it is: what changes a table that databases
+ * in use have already is a migration in `migrations.ts`.
  */
 export const SCHEMA_STATEMENTS: readonly string[] = [
   // Message ids are Discord snowflakes. As the INTEGER PRIMARY KEY they order every table and index by time.
@@ -22,6 +23,8 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     scope TEXT GENERATED ALWAYS AS ('g' || guild_id || ' c' || channel_id) VIRTUAL
   )`,
   'CREATE INDEX IF NOT EXISTS messages_by_channel ON messages (channel_id, id)',
+  // Finds what someone wrote, or that they wrote nothing, without walking through all messages of the channels.
+  'CREATE INDEX IF NOT EXISTS messages_by_author ON messages (author_id, id)',
   `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5 (
     search_text,
     scope,
@@ -83,12 +86,73 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     digest TEXT NOT NULL,
     joined_at INTEGER NOT NULL
   )`,
-  // Who besides the owner may use the bot. The owner comes from the environment and is never stored here.
-  `CREATE TABLE IF NOT EXISTS allowed_users (
-    user_id TEXT PRIMARY KEY,
-    level TEXT NOT NULL CHECK (level IN ('member', 'admin')),
-    added_at INTEGER NOT NULL
+  // What people and roles may do. The owner comes from the environment and is never stored here.
+  `CREATE TABLE IF NOT EXISTS access_entries (
+    subject_kind TEXT NOT NULL CHECK (subject_kind IN ('user', 'role')),
+    subject_id TEXT NOT NULL,
+    -- The server of a role. A person's entry holds in every server.
+    guild_id TEXT,
+    level TEXT NOT NULL CHECK (level IN ('blocked', 'member', 'admin')),
+    -- JSON lists of the permissions added to those of the level and taken from them.
+    granted TEXT NOT NULL,
+    withheld TEXT NOT NULL,
+    -- NULL: no limit.
+    daily_questions INTEGER,
+    -- NULL: for good.
+    expires_at INTEGER,
+    added_by TEXT,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (subject_kind, subject_id)
+  ) WITHOUT ROWID`,
+  // Who did what with the bot.
+  `CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    actor_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    detail TEXT NOT NULL
   )`,
+  'CREATE INDEX IF NOT EXISTS audit_events_by_time ON audit_events (at)',
+  // What each person used on each day, which is written as YYYY-MM-DD.
+  `CREATE TABLE IF NOT EXISTS usage_days (
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    questions INTEGER NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    PRIMARY KEY (user_id, day)
+  ) WITHOUT ROWID`,
+  // Buttons carry the id of a reminder. AUTOINCREMENT never gives the id of a removed one to another.
+  `CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    guild_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    message_id TEXT,
+    text TEXT NOT NULL,
+    due_at INTEGER NOT NULL,
+    -- Repeats are counted from it, so that the time of day and the day of the month never drift.
+    first_due_at INTEGER NOT NULL,
+    repeat TEXT NOT NULL CHECK (repeat IN ('none', 'daily', 'weekdays', 'weekly', 'monthly')),
+    time_zone TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS reminders_by_due ON reminders (due_at)',
+  'CREATE INDEX IF NOT EXISTS reminders_by_user ON reminders (user_id, due_at)',
+  // What a server wrote down for the bot to know.
+  `CREATE TABLE IF NOT EXISTS knowledge_notes (
+    id INTEGER PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS knowledge_notes_by_title ON knowledge_notes (guild_id, title COLLATE NOCASE)',
+  // What people set for themselves.
+  'CREATE TABLE IF NOT EXISTS person_settings (user_id TEXT NOT NULL PRIMARY KEY, time_zone TEXT NOT NULL)',
   // Which people have a profile file. What a profile says is in the file alone.
   `CREATE TABLE IF NOT EXISTS profiles (
     user_id TEXT PRIMARY KEY,

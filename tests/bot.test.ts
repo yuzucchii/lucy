@@ -1,3 +1,4 @@
+import { Routes } from '@slipher/testing';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { ALICE, BOB, setup } from './fakeDiscord';
 import { id } from './helpers';
@@ -131,11 +132,36 @@ describe('the bot on a fake Discord', () => {
     expect(world.model.prompts).toEqual([]);
   });
 
+  test('puts the reactions the model wants on the message, with a text or without one', async () => {
+    world = await setup({ botPermissions: 1n << 6n });
+    world.model.state.answer = '[react 🎉] Well done.';
+    const cheered = await world.post('I did it', { mention: true });
+    expect(world.reactions(cheered)).toEqual(['🎉']);
+    expect(world.sent().map(({ content }) => content)).toEqual(['Well done.']);
+
+    world.model.state.answer = '[react 👍]';
+    const night = await world.post('good night', { mention: true });
+    expect(world.reactions(night)).toEqual(['👍']);
+    expect(world.sent()).toHaveLength(1);
+  });
+
+  test('says with the emoji what Discord does not let it say with a reaction', async () => {
+    world.bot.rest.fail(Routes.addReaction, { status: 403, code: 50013, message: 'Missing Permissions' });
+    world.model.state.answer = '[react 👍]';
+    await world.post('good night', { mention: true });
+    expect(world.sent().map(({ content }) => content)).toEqual(['👍']);
+
+    // Next to a text it is not missed.
+    world.model.state.answer = '[react 🎉] Well done.';
+    await world.post('I did it', { mention: true });
+    expect(world.sent().at(-1)?.content).toBe('Well done.');
+  });
+
   test('says so when the model fails', async () => {
     world.services.model.complete = async (): Promise<never> => {
       throw Object.assign(new Error('boom'), { status: 500 });
     };
     await world.post('hello?', { mention: true });
-    expect(world.sent().at(-1)?.content).toContain('could not answer that (HTTP 500)');
+    expect(world.sent().at(-1)?.content).toContain('Something went wrong on my side');
   });
 });

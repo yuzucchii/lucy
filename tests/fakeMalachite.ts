@@ -58,6 +58,12 @@ export interface FakeMalachite {
   asked: () => unknown[];
   /** Says which agents there are from now on, and what is in their rooms. */
   holds: (agents: readonly FakeAgent[]) => void;
+  /** How many sessions were opened. One that could not be, because the program was {@link FakeMalachite.gone}, is not counted. */
+  sessions: () => number;
+  /** Makes the fake behave as this agent id says, from the next session on. */
+  becomes: (agentId: string) => void;
+  /** Takes the program away, or puts it back, from the next session on. */
+  gone: (isGone: boolean) => void;
 }
 
 const argumentsOf = (entries: readonly FakeEntry[], tool: string): unknown[] =>
@@ -97,9 +103,14 @@ export function readCard(message: unknown): FakeCard {
  *
  * @param agentId Chooses how the fake behaves.
  * @param secrets What the client has to blank out of results.
+ * @param now The client's clock; the system's when absent.
  * @returns The client and what reached the fake.
  */
-export function fakeMalachite(agentId: string = 'ag_test', secrets: readonly string[] = []): FakeMalachite {
+export function fakeMalachite(
+  agentId: string = 'ag_test',
+  secrets: readonly string[] = [],
+  now?: () => number,
+): FakeMalachite {
   const folder = mkdtempSync(join(tmpdir(), 'fake-mlc-'));
   const log = join(folder, 'log.jsonl');
   writeFileSync(log, '');
@@ -108,9 +119,18 @@ export function fakeMalachite(agentId: string = 'ag_test', secrets: readonly str
       .split('\n')
       .filter(Boolean)
       .map((line: string): FakeEntry => entrySchema.parse(JSON.parse(line)));
+  // The client reads these anew for every session, so a test can change them in between.
+  const program = { command: process.execPath, commandArgs: [FAKE, log], agentId, secrets, now };
   return {
-    client: new Malachite({ command: process.execPath, commandArgs: [FAKE, log], agentId, secrets }),
+    client: new Malachite(program),
     entries,
+    sessions: (): number => entries().filter((entry: FakeEntry) => entry.started).length,
+    becomes: (id: string): void => {
+      program.agentId = id;
+    },
+    gone: (isGone: boolean): void => {
+      program.command = isGone ? join(folder, 'no-such-program') : process.execPath;
+    },
     calls: (): FakeEntry[] => entries().filter((entry: FakeEntry) => entry.call),
     spawns: (): unknown[] => argumentsOf(entries(), 'spawn_agent'),
     asked: (): unknown[] => argumentsOf(entries(), 'ask_child'),

@@ -1,4 +1,4 @@
-// Introspected with `prisma db pull` from the database that `src/storage/schema.ts` creates, then corrected where
+// Introspected with `prisma db pull` from the database that `src/database/schema.ts` creates, then corrected where
 // introspection cannot describe SQLite. Each corrected line says so. A new `db pull` undoes the corrections.
 // The database is created by the bot itself: never run `prisma db push` or `prisma migrate` against it.
 
@@ -21,10 +21,75 @@ model agent_channels {
   @@unique([guild_id, agent_name], map: "sqlite_autoindex_agent_channels_2")
 }
 
-model allowed_users {
-  user_id  String @id // pulled as `String?`, see `channel_sync`
-  level    String // 'member' or 'admin', which the table's CHECK holds it to
-  added_at BigInt // pulled as `Int`: milliseconds need 64 bits
+model access_entries {
+  subject_kind    String // 'user' or 'role', which the table's CHECK holds it to
+  subject_id      String
+  guild_id        String?
+  level           String // 'blocked', 'member' or 'admin', which the table's CHECK holds it to
+  granted         String
+  withheld        String
+  daily_questions Int?
+  expires_at      BigInt? // pulled as `Int`: milliseconds need 64 bits
+  added_by        String?
+  added_at        BigInt // pulled as `Int`: milliseconds need 64 bits
+
+  @@id([subject_kind, subject_id])
+}
+
+model audit_events {
+  id       Int    @id @default(autoincrement())
+  at       BigInt // pulled as `Int`: milliseconds need 64 bits
+  actor_id String
+  action   String
+  subject  String
+  detail   String
+
+  @@index([at], map: "audit_events_by_time")
+}
+
+model usage_days {
+  user_id           String
+  day               String
+  questions         Int
+  prompt_tokens     BigInt // pulled as `Int`: sums that may outgrow 32 bits
+  completion_tokens BigInt // pulled as `Int`: sums that may outgrow 32 bits
+
+  @@id([user_id, day])
+}
+
+model reminders {
+  id           BigInt  @id @default(autoincrement()) // pulled as `Int`: a button may name any number
+  user_id      String
+  guild_id     String
+  channel_id   String
+  message_id   String?
+  text         String
+  due_at       BigInt // pulled as `Int`: milliseconds need 64 bits
+  first_due_at BigInt // pulled as `Int`: milliseconds need 64 bits
+  repeat       String // one of `REPEATS`, which the table's CHECK holds it to
+  time_zone    String
+  private      Int
+  created_at   BigInt // pulled as `Int`: milliseconds need 64 bits
+
+  @@index([due_at], map: "reminders_by_due")
+  @@index([user_id, due_at], map: "reminders_by_user")
+}
+
+model knowledge_notes {
+  id         Int    @id @default(autoincrement())
+  guild_id   String
+  title      String
+  text       String
+  author_id  String
+  updated_at BigInt // pulled as `Int`: milliseconds need 64 bits
+
+  // The index also takes titles that differ only in the capitals of A to Z for the same, which Prisma cannot say.
+  @@unique([guild_id, title], map: "knowledge_notes_by_title")
+}
+
+model person_settings {
+  user_id   String @id
+  time_zone String
 }
 
 model lucy_channels {
@@ -72,6 +137,7 @@ model messages {
   edited_at    BigInt? // pulled as `Int`: milliseconds need 64 bits
   bot_exchange Int
 
+  @@index([author_id, id], map: "messages_by_author")
   @@index([channel_id, id], map: "messages_by_channel")
 }
 

@@ -1,69 +1,96 @@
 import { createEvent, MessageFlags, MessageType, type ResolveEventParams, type UsingClient } from 'seyfert';
-import { agentFor, answerQuestion, failureMessage } from '../chat';
+import type { Actor } from '../access';
+import { agentFor, answerQuestion } from '../chat';
+import { actorOf } from '../discord/actor';
+import { type AnswerPlace, type LiveHooks, showAnswer } from '../discord/answering';
 import { rememberChannel } from '../discord/channels';
+import { whereToAsk } from '../discord/directMessage';
 import { explain } from '../discord/explain';
-import { type Posted, progressDisplay } from '../discord/progress';
-import { addressesBot, displayName, questionText, toStoredMessage } from '../discord/record';
+import type { LivePost, NewPost } from '../discord/liveReply';
+import { addressesBot, displayName, toStoredMessage } from '../discord/record';
 import { NO_MENTIONS, type Reply } from '../discord/reply';
-import type { Person } from '../profiles/notes';
-
-/** Discord shows "is typing" for ten seconds per request. */
-const TYPING_REFRESH_MS = 8_000;
+import { answerTogether, type Asked, type AskedInTurn, markWaiting, questionOf } from '../lucy';
 
 type Message = ResolveEventParams<'messageCreate'>[0];
 
-/** Answers a message addressed to the bot, showing that it is typing meanwhile. */
-async function answer(client: UsingClient, message: Message, guildId: string): Promise<void> {
-  const { services, botId } = client;
-  const { channelId } = message;
-  const typing = (): Promise<void> =>
-    client.channels
-      .typing(channelId)
-      .catch((error: unknown): void => client.logger.debug('Could not show typing:', error));
-  void typing();
-  const timer = setInterval(typing, TYPING_REFRESH_MS);
-  const progress = progressDisplay(
-    async (reply: Reply, ping: boolean): Promise<Posted> => {
-      const posted = await message.reply(
-        {
-          ...reply,
-          allowed_mentions: ping ? { ...NO_MENTIONS, replied_user: true } : reply.allowed_mentions,
-          // The status is there to be looked at, not to make a phone buzz.
-          flags: ping ? undefined : MessageFlags.SuppressNotifications,
-        },
-        false,
-      );
-      return { edit: (next: Reply) => posted.edit(next) };
-    },
-    (error: unknown): void => client.logger.warn(`Could not show progress on message ${message.id}:`, error),
-  );
-  let answered: Reply[];
-  try {
-    answered = await answerQuestion(client, services, {
-      guildId,
-      channelId,
-      asker: { id: message.author.id, name: displayName(message.author), roleIds: message.member?.roles.keys ?? [] },
-      question: questionText(message, botId),
-      messageId: message.id,
-      replyToId: message.referencedMessage?.id,
-      mentioned: message.mentions.users.flatMap((user: Message['mentions']['users'][number]): Person | Person[] => {
-        const person = 'user' in user ? user.user : user;
-        return person.id === botId ? [] : { id: person.id, name: displayName(person) };
-      }),
-      onProgress: progress.show,
-    });
-  } catch (error) {
-    client.logger.error(`Could not answer message ${message.id}:`, error);
-    answered = [{ content: failureMessage(error), allowed_mentions: NO_MENTIONS }];
-  } finally {
-    clearInterval(timer);
-    await progress.close();
-  }
+/** Of all people, whoever wrote the message that is replied to may be notified. */
+const ONLY_ASKER = { ...NO_MENTIONS, replied_user: true };
 
-  const [first, ...rest] = answered;
+/** What stands in place of an earlier failure until the answer comes. */
+const TRYING_AGAIN: Reply = { content: '-# Trying again…', components: [], allowed_mentions: NO_MENTIONS };
+
+/**
+ * Makes a message of the bot that replies to someone one that an answer can be written over. An edit notifies nobody,
+ * but one without the mention would take away that Discord marks the message for them.
+ *
+ * @param message The message of the bot.
+ * @returns How to change it and take it away.
+ */
+export function replyInPlace(message: Pick<Message, 'edit' | 'delete'>): LivePost {
+  return {
+    edit: (next: Reply) => message.edit({ ...next, allowed_mentions: ONLY_ASKER }),
+    remove: () => message.delete(),
+  };
+}
+
+/** Has Discord make one message of all requests with the same nonce. */
+interface Once {
+  /** What names the message, in 25 characters at most. */
+  readonly nonce: string;
+  /** Without it Discord only repeats the nonce. */
+  readonly enforce_nonce: true;
+}
+
+/** Adds to a message just posted what is in it, which Discord says as well. */
+function withContents(post: LivePost, { content, components, attachments }: Message): NewPost {
+  return { ...post, holds: { content, buttons: components.length > 0, files: attachments.length > 0 } };
+}
+
+/** Where the answer to a message is written: in a reply that notifies its writer, and in silent messages after it. */
+function placeFor(client: UsingClient, message: Message, over: LivePost | undefined): AnswerPlace {
+  const { id, channelId } = message;
   // `false`: still send the answer if the question was deleted meanwhile.
-  await message.reply({ ...first, allowed_mentions: { ...NO_MENTIONS, replied_user: true } }, false);
-  for (const reply of rest) await client.messages.write(channelId, reply);
+  const reply = (body: Reply & Partial<Once>, flags?: MessageFlags): ReturnType<Message['reply']> =>
+    message.reply({ ...body, flags, allowed_mentions: flags ? NO_MENTIONS : ONLY_ASKER }, false);
+  return {
+    over,
+    asked: { id, channelId },
+    typing: () => client.channels.typing(channelId),
+    post: async (body: Reply, index: number, nonce?: string): Promise<NewPost> => {
+      const once: Reply & Partial<Once> = nonce === undefined ? body : { ...body, nonce, enforce_nonce: true };
+      if (index === 0) {
+        const posted = await reply(once);
+        return withContents(replyInPlace(posted), posted);
+      }
+      const posted = await client.messages.write(channelId, { ...once, flags: MessageFlags.SuppressNotifications });
+      return withContents({ edit: (next: Reply) => posted.edit({ ...next }), remove: () => posted.delete() }, posted);
+    },
+    agent: agentFor(client.services, message.author.id) && ((body: Reply, ping: boolean) =>
+      // What it does is there to be looked at, not to make a phone buzz.
+      reply(body, ping ? undefined : MessageFlags.SuppressNotifications)),
+  };
+}
+
+/** Answers what is asked, as a reply to its last message. Whoever may not chat by then gets nothing. */
+async function answer(client: UsingClient, { messages, guildId, actor, over }: Asked): Promise<void> {
+  const { botId, services } = client;
+  const message = messages[messages.length - 1];
+  const { id, channelId, author } = message;
+  services.lucy.joined.add(messages.map((one: Message): string => one.id));
+  await showAnswer(client, {
+    what: `message ${id}`,
+    asker: actor,
+    place: placeFor(client, message, over),
+    give: (hooks: LiveHooks) =>
+      answerQuestion(client, services, {
+        ...hooks,
+        ...questionOf(messages, botId),
+        guildId,
+        channelId,
+        asker: { ...actor, name: displayName(author) },
+        messageId: id,
+      }),
+  });
 }
 
 /** Says something to the writer of a message, pinging nobody. */
@@ -76,57 +103,90 @@ function isWritten({ type }: Message): boolean {
   return type === MessageType.Default || type === MessageType.Reply;
 }
 
-/** Passes what the owner or an admin wrote in an agent's channel on to the agent, as written. */
-async function passOn(client: UsingClient, message: Message, agent: string): Promise<void> {
+/** Tells somebody who writes to the bot directly where to ask. Nothing of it is stored, and no model is asked. */
+async function answerDirect(client: UsingClient, message: Message): Promise<void> {
+  if (message.author.bot || !isWritten(message)) return;
+  const told = await whereToAsk(client, message.author.id);
+  if (told !== undefined) await tellWriter(message, told);
+}
+
+/** Passes what someone who may give agents work wrote in an agent's channel on to the agent, as written. */
+async function passOn(client: UsingClient, message: Message, actor: Actor, agent: string): Promise<void> {
   if (!isWritten(message)) return;
   const { channelId, content } = message;
   if (!content.trim()) {
     await tellWriter(message, `Only text is passed on to @${agent}, and that message has none.`);
     return;
   }
+  let problem: string | undefined;
   try {
-    const answered = await client.services.agentChannels.forward(message.author.id, channelId, agent, content);
-    if (answered) {
-      await client.channels
-        .typing(channelId)
-        .catch((error: unknown): void => client.logger.debug('Could not show typing:', error));
-    } else {
-      await tellWriter(
-        message,
-        `@${agent} has your message, but others than the owner and admins can see this channel, so its replies are held back. Run /spawned once that is put right.`,
-      );
+    const answered = await client.services.agentChannels.forward(actor.id, channelId, agent, content);
+    if (!answered) {
+      problem = `@${agent} has your message, but people who may not see what agents do can see this channel, so its replies are held back. Run /spawned once that is put right.`;
     }
   } catch (error) {
-    await tellWriter(message, explain(client.logger, error));
+    problem = explain(client.logger, error);
   }
-}
-
-/** Answers a message of the lucy channel in its turn, if its writer may use the bot by then. */
-async function answerInTurn(client: UsingClient, message: Message, guildId: string): Promise<void> {
-  const { lucy, access } = client.services;
-  // A Malachite agent may take hours. What it answers waits apart, so that nobody else waits for it.
-  const turn = agentFor(client.services, message.author.id) ? `${message.channelId} agent` : message.channelId;
-  await lucy.oneAtATime(turn, async (): Promise<void> => {
-    if (access.has(message.author.id, 'member')) await answer(client, message, guildId);
-  });
-}
-
-/** Marks a message with an hourglass while it waits for a Malachite agent to be done with an earlier one. */
-async function markedWhileQueued(client: UsingClient, message: Message, answering: () => Promise<void>): Promise<void> {
-  const { services, logger, reactions } = client;
-  if (!agentFor(services, message.author.id)?.busy) return answering();
-  const failed = (error: unknown): void => logger.debug('Could not mark a waiting message:', error);
-  await message.react('⏳').catch(failed);
-  try {
-    await answering();
-  } finally {
-    await reactions.delete(message.id, message.channelId, '⏳').catch(failed);
-  }
+  // It waits behind earlier messages. Who may no longer use the bot by now is told nothing, as anywhere else.
+  if (!client.services.access.can(actor, 'chat')) return;
+  if (problem !== undefined) return tellWriter(message, problem);
+  await client.channels
+    .typing(channelId)
+    .catch((error: unknown): void => client.logger.debug('Could not show typing:', error));
 }
 
 /**
- * Stores every message, answers those of allowed users that are addressed to the bot or written in the lucy channel,
- * passes those of the owner and admins in an agent's channel on to the agent, and notes details about people.
+ * Answers messages if they ask the bot something: they mention it, reply to it, or are written in the lucy channel.
+ * There each person is answered one question at a time, and what they write meanwhile waits, marked with an hourglass,
+ * to be answered as one question; only a Malachite agent gets each message by itself. Whoever may no longer chat when
+ * they are answered gets nothing.
+ *
+ * @param client The connected bot.
+ * @param asked The messages, who wrote them, and what the bot said to them before.
+ * @returns Whether the last message asks the bot something, once it is answered. Otherwise nothing was done.
+ */
+export async function answerIfAsked(client: UsingClient, asked: Asked): Promise<boolean> {
+  const { services, botId } = client;
+  const { messages, actor, over } = asked;
+  const message = messages[messages.length - 1];
+  const { channelId } = message;
+  const inLucy = await services.lucy.isLucy(channelId);
+  if (inLucy ? !isWritten(message) : !addressesBot(message, botId)) return false;
+  // Before anything can be seen of it: a mark on the message is a response as well.
+  if (!services.access.can(actor, 'chat')) return true;
+
+  const agent = agentFor(services, actor.id);
+  // What an agent answers is a message of its own, which notifies: hours may have passed by then.
+  if (over) await (agent ? over.remove() : over.edit(TRYING_AGAIN));
+  const question: Asked = { ...asked, over: agent ? undefined : over };
+  const { turns } = services.lucy;
+  const who = `${channelId} ${actor.id}`;
+  const waited = inLucy && turns.isTaken(who);
+  const unmark = waited || agent?.busy ? markWaiting(client, message) : undefined;
+  try {
+    if (inLucy) {
+      await turns.take({
+        who,
+        // When the turn comes, an agent can still be busy with a message from elsewhere: then the mark stays.
+        item: { asked: question, waited, unmark: agent ? undefined : unmark },
+        // What is tried again is answered in its old place, so it cannot be answered with what was written since.
+        alone: agent !== undefined || over !== undefined,
+        deal: (items: readonly AskedInTurn[]) =>
+          answerTogether(client, items, (together: Asked) => answer(client, together)),
+      });
+    } else {
+      await answer(client, question);
+    }
+  } finally {
+    await unmark?.();
+  }
+  return true;
+}
+
+/**
+ * Stores every message in a server, answers those of allowed users that are addressed to the bot or written in the lucy
+ * channel, passes those of people who may give agents work in an agent's channel on to the agent, and notes details
+ * about people. Whoever writes to the bot directly is told where to ask.
  */
 export default createEvent({
   data: { name: 'messageCreate' },
@@ -136,7 +196,7 @@ export default createEvent({
    */
   async run(...[message, client]: ResolveEventParams<'messageCreate'>): Promise<void> {
     const { guildId, channelId } = message;
-    if (!guildId) return;
+    if (!guildId) return answerDirect(client, message);
     const { services, botId } = client;
 
     const stored = toStoredMessage(message, guildId, botId);
@@ -147,16 +207,14 @@ export default createEvent({
     await services.history.seen(channelId, message.id);
     if (message.author.bot || message.webhookId) return;
 
+    // With the roles the message carries, also when its turn comes later.
+    const actor = actorOf(message);
     const agent = await services.agentChannels.agentOf(channelId);
     // From anyone else it is context and nothing more.
-    if (agent !== undefined && services.gate.mayGiveWork(message.author.id)) {
-      await passOn(client, message, agent);
-    } else if (await services.lucy.isLucy(channelId)) {
-      if (isWritten(message)) {
-        await markedWhileQueued(client, message, () => answerInTurn(client, message, guildId));
-      }
-    } else if (addressesBot(message, botId) && services.access.has(message.author.id, 'member')) {
-      await markedWhileQueued(client, message, () => answer(client, message, guildId));
+    if (agent !== undefined && services.gate.mayGiveWork(actor.id)) {
+      await passOn(client, message, actor, agent);
+    } else {
+      await answerIfAsked(client, { messages: [message], guildId, actor });
     }
     // After the answer, so that nobody waits for the notes.
     if (stored) await services.learner?.seen(stored);

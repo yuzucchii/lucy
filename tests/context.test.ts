@@ -1,30 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { buildContext, type Context, type ContextInput } from '../src/context/buildContext';
-import { estimateTokens } from '../src/context/tokens';
+import { buildContext } from '../src/context/buildContext';
 import { quoteMessage, renderAnswer } from '../src/discord/render';
 import { DISCORD_MESSAGE_LIMIT, splitMessage } from '../src/discord/split';
-import type { TextMessage } from '../src/llm/gateway';
 import type { StoredMessage } from '../src/storage/messageStore';
-import { GENERAL, GUILD, id, message, STAFF } from './helpers';
-
-function input(overrides: Partial<ContextInput> = {}): ContextInput {
-  return {
-    askerName: 'alice',
-    question: 'what happened?',
-    channelId: GENERAL,
-    searchHits: [],
-    recent: [],
-    channelName: () => 'general',
-    notes: [],
-    abilities: 'chat-only',
-    now: new Date(Date.UTC(2026, 11, 25)),
-    tokenBudget: 2_000,
-    ...overrides,
-  };
-}
-
-const promptTokens = (context: Context): number =>
-  context.messages.reduce((sum: number, m: TextMessage): number => sum + estimateTokens(m.content), 0);
+import { promptInput as input, promptTokens } from './context/promptInput';
+import { GUILD, id, message, STAFF } from './helpers';
 
 describe('token budget', () => {
   const long = (n: number): StoredMessage => message(n, `message ${n} ${'lorem ipsum dolor '.repeat(30)}`);
@@ -34,7 +14,7 @@ describe('token budget', () => {
       input({
         tokenBudget,
         question: 'q'.repeat(20_000),
-        replyTo: long(5),
+        replyChain: [long(4), long(5)],
         recent: Array.from({ length: 200 }, (_: unknown, i: number) => long(1_000 + i)),
         searchHits: Array.from({ length: 200 }, (_: unknown, i: number) => long(10 + i)),
         notes: ['Older messages are still being loaded.'],
@@ -55,6 +35,16 @@ describe('token budget', () => {
     expect(ids).toContain(id(1_029));
     expect(ids).not.toContain(id(1_000));
     expect(promptTokens(context)).toBeLessThanOrEqual(2_000);
+  });
+
+  test('keeps the message the question replies to when the space does not hold all before it', () => {
+    const chain = [long(4), long(5), message(6, 'are we done?')];
+    const prompt = (tokenBudget: number): string | undefined =>
+      buildContext(input({ tokenBudget, replyChain: chain })).messages[1]?.content;
+
+    expect(prompt(8_000)).toMatch(/The question is a reply to:\n\[#1\].*message 4 .*\n\[#2\].*message 5 .*\n\[#3\].*are we done\?/);
+    expect(prompt(800)).toContain('are we done?');
+    expect(prompt(800)).not.toContain('message 4');
   });
 
   test('numbers every message once and keeps a multi-line message from posing as another', () => {
@@ -102,8 +92,9 @@ describe('quoting messages', () => {
 
   test('is asked for only when the user wants to see a message', () => {
     const system = buildContext(input({ question: "nothing, i don't need anything ok" })).messages[0]?.content;
-    expect(system).toContain('Show a message only when the user asks to see, find or check what was said');
-    expect(system).toContain('Otherwise quote, repeat and sum up no earlier message');
+    expect(system).toContain('When asked to see, find or check what was said, write [[4]]');
+    expect(system).toContain('Bring them up only when the question is about them');
+    expect(system).toContain('Never retype one yourself');
     expect(system).not.toContain('or you quote one');
   });
 });

@@ -8,7 +8,8 @@ const token = z.string().trim().default('').parse(process.env.DISCORD_API_KEY);
 export default config.bot({
   token,
   // MessageContent is privileged: enable it in the Discord Developer Portal.
-  intents: ['Guilds', 'GuildMessages', 'MessageContent'],
+  // DirectMessages: whoever writes to the bot directly is told where it answers.
+  intents: ['Guilds', 'GuildMessages', 'DirectMessages', 'MessageContent'],
   locations: {
     base: 'dist',
     commands: 'commands',

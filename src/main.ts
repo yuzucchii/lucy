@@ -4,21 +4,26 @@ import { createClient } from './client';
 import {
   AGENT_REPLY_MINUTES,
   GATEWAY_BASE_URL,
-  LIMITS,
   PROFILE_FOLDER,
   PUSH_TIMEOUT_MS,
   SKILLS_FOLDER,
   SOUL_EXAMPLE_FILE,
+  SOULS_FOLDER,
 } from './config';
 import { startIfApplicationFits } from './discord/applicationCheck';
 import { type Env, readEnv } from './env';
-import { createGatewayClient } from './llm/gateway';
+import { gatewayModel } from './gatewayModel';
+import { stopServices } from './lifecycle';
+import { createTranscriber } from './llm/transcribe';
 import { MlcCli } from './malachite/cli';
 import { Malachite } from './malachite/client';
 import { Program } from './malachite/program';
 import { GitPush } from './malachite/push';
-import { Shell } from './malachite/shell';
+import { shellFor } from './malachite/shell';
+import { warmMalachite } from './malachite/warm';
+import { Refusal } from './refusal';
 import { createServices, type ServiceOptions, type Services } from './services';
+import { modelFacts } from './status';
 
 function loadEnv(): Env {
   try {
@@ -37,18 +42,15 @@ function replyAgent({ replies }: Env, secrets: readonly string[]): ServiceOption
   return { agentId, command, env: process.env, secrets, replyMinutes: AGENT_REPLY_MINUTES };
 }
 
-/** The model at the gateway, as the host set it. */
-function gatewayModel({ replies, model }: Env): ServiceOptions['model'] {
-  return {
-    complete: createGatewayClient({
-      apiKey: replies.apiKey,
-      model: model.id,
-      reasoningEffort: model.reasoningEffort,
-      baseUrl: GATEWAY_BASE_URL,
-      maxTokens: LIMITS.answerTokens,
-    }),
-    toolReasoningEffort: model.toolReasoningEffort,
-  };
+/** What turns voice messages into text, when the host set a model for it. */
+function transcriber({ replies, transcribeModelId, dataPolicy }: Env): ServiceOptions['transcribe'] {
+  if (transcribeModelId === undefined) return undefined;
+  return createTranscriber({ apiKey: replies.apiKey, baseUrl: GATEWAY_BASE_URL, model: transcribeModelId, dataPolicy });
+}
+
+/** Writes a line for the host into the log. */
+function logNote(line: string): void {
+  console.warn(line);
 }
 
 async function main(): Promise<void> {
@@ -74,42 +76,48 @@ async function main(): Promise<void> {
     databasePath: env.databasePath,
     profilesPath: join(dirname(env.databasePath), PROFILE_FOLDER),
     profilesOn: env.profilesOn,
-    soul: { path: env.soulPath, examplePath: SOUL_EXAMPLE_FILE },
+    soul: { path: env.soulPath, examplePath: SOUL_EXAMPLE_FILE, presetsPath: SOULS_FOLDER },
     skillsPath: SKILLS_FOLDER,
     ownerId: env.ownerId,
-    model: gatewayModel(env),
+    timeZone: env.timeZone,
+    secrets,
+    model: gatewayModel(env, logNote),
+    models: modelFacts(env),
     replyAgent: replyAgent(env, secrets),
     malachite,
     cli,
     push: cli && new GitPush(cli, git),
-    shell: new Shell({ env: process.env, mlcPath: env.mlcPath, profilePath: env.bashProfilePath }),
+    shell: shellFor({ env: process.env, mlcPath: env.mlcPath, profilePath: env.bashProfilePath }),
+    webSearch: env.webSearch,
+    transcribe: transcriber(env),
+    statusText: env.statusText,
   });
   const running = Object.assign(client, { services });
 
   for (const signal of ['SIGINT', 'SIGTERM'] satisfies NodeJS.Signals[]) {
     process.once(signal, (): void => {
-      // A reply that is being posted is noted as posted before the database closes.
-      running.services.agentChannels
-        .stop()
-        .then((): Promise<void> => running.services.store.close())
-        .then(
+      stopServices(services).then(
         (): never => process.exit(0),
         (error: unknown): never => {
-          console.error('Could not close the database:', error);
+          console.error('Could not stop the bot in an orderly way:', error);
           process.exit(1);
         },
       );
     });
   }
 
-  // The events register the slash commands in each server.
+  // The events register the slash commands in each server and start the services.
   await startIfApplicationFits(env.discordToken, fetch, async (): Promise<void> => {
+    warmMalachite({ malachite, cli, onNote: logNote });
     await running.start();
   });
 }
 
 main().catch((error: unknown): void => {
-  if (error instanceof SeyfertError && error.metadata?.status === 401) {
+  if (error instanceof Refusal) {
+    // It says what is wrong and what to do; where in the program it was found would only hide that.
+    console.error(error.message);
+  } else if (error instanceof SeyfertError && error.metadata?.status === 401) {
     console.error('The bot could not start: Discord rejected the token. Check DISCORD_API_KEY in .env.');
   } else {
     console.error('The bot could not start:', error);

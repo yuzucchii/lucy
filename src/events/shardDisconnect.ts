@@ -1,4 +1,5 @@
 import { createEvent, GatewayCloseCodes, type ResolveEventParams } from 'seyfert';
+import { stopServices } from '../lifecycle';
 
 /** Close codes the gateway will answer the same way again, with what the owner has to do. */
 const FATAL: Partial<Record<number, string>> = {
@@ -20,6 +21,6 @@ export default createEvent({
     client.logger.fatal(reason);
     process.exitCode = 1;
     client.gateway.disconnectAll();
-    await client.services.store.close();
+    await stopServices(client.services);
   },
 });

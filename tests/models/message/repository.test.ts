@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type Database, openDatabase } from '../../../src/database';
 import type { Prisma } from '../../../src/generated/prisma/client';
-import type { Message } from '../../../src/models/message/domain';
+import type { Message, MessageAuthorName } from '../../../src/models/message/domain';
+import type { ListMessagesInput } from '../../../src/models/message/dto';
 import { MessageDataError } from '../../../src/models/message/errors';
 import { toMessage } from '../../../src/models/message/mapper';
 import {
   countMessages,
+  countMessagesByAuthor,
   deleteMessagesByChannelIds,
   deleteMessagesByIds,
+  findLatestMessages,
+  findMessageAuthorNames,
   findMessageById,
+  findMessageIdsByAuthor,
+  findMessagesAround,
   findMessagesByIds,
   findRecentMessagesByChannel,
   loadMessageChannel,
@@ -89,6 +95,67 @@ describe('message repository', () => {
     expect(latest.map((message: Message) => message.id)).toEqual([SECOND]);
   });
 
+  test('findMessagesAround reads both sides of a message in its channel, the message included', async () => {
+    const around = async (id: string, before: number, after: number): Promise<string[]> => {
+      const found = await database.run((db: Prisma.TransactionClient) =>
+        findMessagesAround(db, makeMessage({ id }), before, after),
+      );
+      return found.map((message: Message) => message.id);
+    };
+    expect(await around(FIRST, 5, 5)).toEqual([FIRST, SECOND]);
+    expect(await around(SECOND, 5, 5)).toEqual([FIRST, SECOND]);
+    expect(await around(SECOND, 0, 0)).toEqual([SECOND]);
+  });
+
+  test('findLatestMessages reads the latest of all the channels together, oldest first', async () => {
+    const latest = async (filter: Partial<ListMessagesInput>): Promise<string[]> => {
+      const found = await database.run((db: Prisma.TransactionClient) =>
+        findLatestMessages(db, { channelIds: [makeMessage().channelId, OTHER], limit: 10, ...filter }),
+      );
+      return found.map((message: Message) => message.id);
+    };
+    expect(await latest({})).toEqual([FIRST, SECOND, THIRD]);
+    expect(await latest({ limit: 2 })).toEqual([SECOND, THIRD]);
+    expect(await latest({ afterId: FIRST, beforeId: THIRD })).toEqual([SECOND]);
+    expect(await latest({ authorIds: ['800000000000000009'] })).toEqual([]);
+    expect(await latest({ channelIds: [] })).toEqual([]);
+    expect(await latest({ limit: 2, earliest: true })).toEqual([FIRST, SECOND]);
+    expect(await latest({ afterId: FIRST, earliest: true, limit: 1 })).toEqual([SECOND]);
+    expect(await latest({ excludeIds: [THIRD], limit: 1 })).toEqual([SECOND]);
+    expect(await latest({ excludeIds: [] })).toEqual([FIRST, SECOND, THIRD]);
+  });
+
+  test('findMessageAuthorNames gives each name once, the one used last first, of those channels only', async () => {
+    const { authorId, channelId } = makeMessage();
+    const bob = '800000000000000002';
+    await database.run((db: Prisma.TransactionClient) =>
+      upsertMessages(db, [
+        makeMessage({ id: '1100000000000000004', authorId: bob, authorName: 'bob' }),
+        makeMessage({ id: '1100000000000000005', authorName: 'Alice the Great' }),
+        makeMessage({ id: '1100000000000000006', authorId: bob, authorName: 'secret bob', channelId: OTHER }),
+      ]),
+    );
+    const names = (channelIds: string[]): Promise<MessageAuthorName[]> =>
+      database.run((db: Prisma.TransactionClient) => findMessageAuthorNames(db, channelIds));
+    expect(await names([channelId])).toEqual([
+      { authorId, authorName: 'Alice the Great', latestId: '1100000000000000005' },
+      { authorId: bob, authorName: 'bob', latestId: '1100000000000000004' },
+      { authorId, authorName: 'alice', latestId: SECOND },
+    ]);
+    expect((await names([OTHER])).map(({ authorName }: MessageAuthorName) => authorName)).toEqual(['secret bob', 'alice']);
+    expect(await names([])).toEqual([]);
+  });
+
+  test('findLatestMessages finds the largest id SQLite can hold', async () => {
+    const largest = makeMessage({ id: '9223372036854775807' });
+    await database.run((db: Prisma.TransactionClient) => upsertMessages(db, [largest]));
+    expect(
+      await database.run((db: Prisma.TransactionClient) =>
+        findLatestMessages(db, { channelIds: [largest.channelId], limit: 1 }),
+      ),
+    ).toEqual([largest]);
+  });
+
   test('upsertMessages writes exactly what it was given', async () => {
     const message = makeMessage({
       id: '9223372036854775807',
@@ -135,6 +202,31 @@ describe('message repository', () => {
       await database.run((db: Prisma.TransactionClient) => deleteMessagesByChannelIds(db, [makeMessage().channelId])),
     ).toBe(2);
     expect(await database.run(countMessages)).toBe(1);
+  });
+
+  test('findMessageIdsByAuthor lists the first messages of that person, by their numbers', async () => {
+    const { authorId } = makeMessage();
+    await database.run((db: Prisma.TransactionClient) =>
+      upsertMessages(db, [makeMessage({ id: '99' }), makeMessage({ id: '100', authorId: '800000000000000002' })]),
+    );
+    const ids = (limit: number): Promise<string[]> =>
+      database.run((db: Prisma.TransactionClient) => findMessageIdsByAuthor(db, authorId, limit));
+    expect(await ids(9)).toEqual(['99', FIRST, SECOND, THIRD]);
+    expect(await ids(2)).toEqual(['99', FIRST]);
+  });
+
+  test('countMessagesByAuthor counts in every server or in one', async () => {
+    const { authorId, guildId } = makeMessage();
+    await database.run((db: Prisma.TransactionClient) =>
+      upsertMessages(db, [
+        makeMessage({ id: '99', guildId: '900000000000000002' }),
+        makeMessage({ id: '100', authorId: '800000000000000002' }),
+      ]),
+    );
+    const count = (inGuild?: string): Promise<number> =>
+      database.run((db: Prisma.TransactionClient) => countMessagesByAuthor(db, authorId, inGuild));
+    expect(await count()).toBe(4);
+    expect(await count(guildId)).toBe(3);
   });
 
   test('countMessages counts the messages', async () => {

@@ -47,6 +47,11 @@ const MAX_BYTES = 1_000_000;
 const SECRET_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
 /** Shorter values are no credential, and blanking them out would garble the output. */
 const SHORTEST_SECRET = 8;
+/**
+ * What the system answers when a group has no process left that could be stopped. macOS says EPERM for as long as the
+ * last ones have ended but are not cleared away yet.
+ */
+const NOBODY_LEFT: ReadonlySet<unknown> = new Set(['ESRCH', 'EPERM']);
 
 /** Gathers what a stream gives, up to `maxBytes`; `overflow` is called once more than that has come. */
 function gather(stream: Readable, maxBytes: number, overflow: () => void): () => string {
@@ -113,11 +118,20 @@ export class Program {
    * @param input What it reads from its standard input; nothing can be read when absent.
    * @param onLine Called with each line of its standard output as it comes, unredacted. That output is then neither
    *   kept nor capped, for a program that runs long and prints much. It must not throw.
+   * @param signal Stops the program when it fires, which counts as a failure. Once it has fired, nothing is started.
    * @returns As {@link Program.run}, and the standard output by itself.
    */
-  output(args: readonly string[], input?: string, onLine?: (line: string) => void): Promise<ProgramOutput> {
+  output(
+    args: readonly string[],
+    input?: string,
+    onLine?: (line: string) => void,
+    signal?: AbortSignal,
+  ): Promise<ProgramOutput> {
     const { command, commandArgs = [], cwd, ownGroup = false, notStarted } = this.options;
     const { timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES, verbatimStdout = false } = this.options;
+    if (signal?.aborted) {
+      return Promise.resolve({ text: '(Stopped before it was run.)', isError: true, stdout: '', exitCode: null });
+    }
     return new Promise((resolve: (result: ProgramOutput) => void, reject: (error: Error) => void): void => {
       const argv = [...commandArgs, ...args];
       const settings = { env: this.env, cwd, detached: ownGroup };
@@ -143,8 +157,7 @@ export class Program {
         try {
           process.kill(-child.pid, 'SIGKILL');
         } catch (error) {
-          // No process of the group is left.
-          if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+          if (!(error instanceof Error && 'code' in error && NOBODY_LEFT.has(error.code))) throw error;
         }
       };
       const stop = (why: string): void => {
@@ -161,21 +174,25 @@ export class Program {
         (): void => stop(`(Stopped after ${timeoutMs / 1000} s. What it was doing may or may not have happened.)`),
         timeoutMs,
       );
+      const unwanted = (): void => stop('(Stopped. What it was doing may or may not have happened.)');
+      signal?.addEventListener('abort', unwanted, { once: true });
       // What it left running would hold the pipes, and go on unseen.
       if (ownGroup) child.once('exit', kill);
 
       child.once('error', (error: Error): void => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', unwanted);
         // Not started at all. The system's message names local paths, so it stays in the log.
         reject(new MalachiteError(notStarted, { cause: error }));
       });
-      child.once('close', (code: number | null, signal: NodeJS.Signals | null): void => {
+      child.once('close', (code: number | null, endedBy: NodeJS.Signals | null): void => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', unwanted);
         const printed = [stdout(), stderr()]
           .map((part: string): string => part.trimEnd())
           .filter(Boolean)
           .join('\n');
-        const ended = signal ? `(ended by ${signal})` : code ? `(exit code ${code})` : '';
+        const ended = endedBy ? `(ended by ${endedBy})` : code ? `(exit code ${code})` : '';
         const note = stopped ?? ended;
         const text = redactSecrets([printed, note].filter(Boolean).join('\n'), this.secrets);
         resolve({

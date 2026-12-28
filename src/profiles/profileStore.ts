@@ -115,14 +115,14 @@ export class ProfileStore {
    * Deletes a person's profile, the file and the index entry, and keeps it from being built again.
    *
    * @param userId The person.
-   * @returns Once it is deleted.
+   * @returns Whether there was one.
    */
-  async remove(userId: string): Promise<void> {
-    await this.inTurn(async (): Promise<void> => {
+  async remove(userId: string): Promise<boolean> {
+    return this.inTurn(async (): Promise<boolean> => {
       await this.options.database.run((db: Prisma.TransactionClient) =>
         recordProfileOptOut(db, { userId, optedOutAt: this.time() }),
       );
-      await this.erase(userId);
+      return this.erase(userId);
     });
   }
 
@@ -152,9 +152,9 @@ export class ProfileStore {
     await rename(`${path}.tmp`, path);
   }
 
-  private async erase(userId: string): Promise<void> {
+  private async erase(userId: string): Promise<boolean> {
     await rm(this.path(userId), { force: true });
-    await this.options.database.run((db: Prisma.TransactionClient) => removeProfile(db, { userId }));
+    return this.options.database.run((db: Prisma.TransactionClient) => removeProfile(db, { userId }));
   }
 
   private path(userId: string): string {

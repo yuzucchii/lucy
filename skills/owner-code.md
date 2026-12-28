@@ -4,7 +4,7 @@ tools: grep, search_symbols, repo_map, outline, memory_search, memory_get, mlc
 keywords: code, file, function, class, symbol, bug, search, find, grep, source, implement, where, how does, test, repo, memory, decision, decided, remember, why
 ---
 ### Code and decisions
-In your project:
+These look through code and the memory of agents. What people said on Discord is found with `search_messages` alone. In your project:
 repo_map {"focus": "login"}
 search_symbols {"query": "createClient"}
 grep {"pattern": "TODO", "limit": 50}

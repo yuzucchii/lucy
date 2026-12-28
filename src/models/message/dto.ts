@@ -46,6 +46,56 @@ export interface FindRecentMessagesInput {
   readonly limit: number;
 }
 
+/** One message with what was written around it. */
+export interface FindMessagesAroundInput {
+  /** The snowflake of the message in the middle. */
+  readonly id: string;
+  /** The most earlier messages of its channel to return. */
+  readonly before: number;
+  /** The most later messages of its channel to return. */
+  readonly after: number;
+}
+
+/** The latest messages that fit all that is given, or the earliest. */
+export interface ListMessagesInput {
+  /** The snowflakes of the channels and threads to read. None: nothing is found. */
+  readonly channelIds: readonly string[];
+  /** Only messages of these people and bots; left out: of anybody. */
+  readonly authorIds?: readonly string[];
+  /** Only messages newer than this snowflake. */
+  readonly afterId?: string;
+  /** Only messages older than this snowflake. */
+  readonly beforeId?: string;
+  /** The snowflakes of messages to leave out. */
+  readonly excludeIds?: readonly string[];
+  /** Whether the earliest that fit are wanted, in place of the latest. */
+  readonly earliest?: boolean;
+  /** The most messages to return. */
+  readonly limit: number;
+}
+
+/** Those who wrote in some channels. */
+export interface FindMessageAuthorNamesInput {
+  /** The snowflakes of the channels and threads. None: nobody is found. */
+  readonly channelIds: readonly string[];
+}
+
+/** The first messages of someone. */
+export interface FindMessageIdsOfAuthorInput {
+  /** The snowflake of the user or bot who wrote them. */
+  readonly authorId: string;
+  /** The most messages to return. */
+  readonly limit: number;
+}
+
+/** The messages of someone, to be counted. */
+export interface CountMessagesOfAuthorInput {
+  /** The snowflake of the user or bot who wrote them. */
+  readonly authorId: string;
+  /** The snowflake of the only server to count in; left out: every server. */
+  readonly guildId?: string;
+}
+
 /** Messages to remove. */
 export interface RemoveMessagesInput {
   /** The snowflakes of the messages; unknown ones are skipped. */

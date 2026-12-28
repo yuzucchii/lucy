@@ -4,15 +4,21 @@ import { tokenize } from '../../search/text';
 import type {
   Message,
   MessageAttachment,
+  MessageAuthorName,
   MessageWithChannel,
   MessageWithDeletion,
   MessageWithDocsize,
   MessageWithFts,
 } from './domain';
 import type {
+  CountMessagesOfAuthorInput,
+  FindMessageAuthorNamesInput,
+  FindMessageIdsOfAuthorInput,
   FindMessageInput,
+  FindMessagesAroundInput,
   FindMessagesInput,
   FindRecentMessagesInput,
+  ListMessagesInput,
   RemoveChannelMessagesInput,
   RemoveMessagesInput,
   SaveMessageInput,
@@ -20,9 +26,14 @@ import type {
 import { MessageNotFoundError, MessageValidationError } from './errors';
 import {
   countMessages,
+  countMessagesByAuthor,
   deleteMessagesByChannelIds,
   deleteMessagesByIds,
+  findLatestMessages,
+  findMessageAuthorNames,
   findMessageById,
+  findMessageIdsByAuthor,
+  findMessagesAround,
   findMessagesByIds,
   findRecentMessagesByChannel,
   loadMessageChannel,
@@ -32,9 +43,14 @@ import {
   upsertMessages,
 } from './repository';
 import {
+  countMessagesOfAuthorInputSchema,
+  findMessageAuthorNamesInputSchema,
+  findMessageIdsOfAuthorInputSchema,
   findMessageInputSchema,
+  findMessagesAroundInputSchema,
   findMessagesInputSchema,
   findRecentMessagesInputSchema,
+  listMessagesInputSchema,
   removeChannelMessagesInputSchema,
   removeMessagesInputSchema,
   saveMessageInputsSchema,
@@ -148,6 +164,63 @@ export async function getRecentMessages(
 }
 
 /**
+ * Reads the messages of a channel around one of its messages.
+ *
+ * @param db The connection.
+ * @param input The message in the middle, and the most messages to return on each side of it.
+ * @returns The messages and the one in the middle, oldest first. None when that one is not stored.
+ */
+export async function getMessagesAround(
+  db: Prisma.TransactionClient,
+  input: FindMessagesAroundInput,
+): Promise<Message[]> {
+  const { id, before, after } = validate(findMessagesAroundInputSchema, input);
+  const message = await findMessageById(db, id);
+  return message ? findMessagesAround(db, message, before, after) : [];
+}
+
+/**
+ * Lists the latest messages of some channels that fit a filter, or the earliest.
+ *
+ * @param db The connection.
+ * @param input The channels, what else has to fit, and the most messages to return.
+ * @returns The messages, oldest first.
+ */
+export async function listMessages(db: Prisma.TransactionClient, input: ListMessagesInput): Promise<Message[]> {
+  return findLatestMessages(db, validate(listMessagesInputSchema, input));
+}
+
+/**
+ * Lists those who wrote in some channels, by each name they had there.
+ *
+ * @param db The connection.
+ * @param input The channels.
+ * @returns The names, the one that was used last first.
+ */
+export async function getMessageAuthorNames(
+  db: Prisma.TransactionClient,
+  input: FindMessageAuthorNamesInput,
+): Promise<MessageAuthorName[]> {
+  const { channelIds } = validate(findMessageAuthorNamesInputSchema, input);
+  return findMessageAuthorNames(db, channelIds);
+}
+
+/**
+ * Lists the first messages someone wrote, in whatever server.
+ *
+ * @param db The connection.
+ * @param input Who, and the most messages to return.
+ * @returns Their ids, ascending.
+ */
+export async function getMessageIdsOfAuthor(
+  db: Prisma.TransactionClient,
+  input: FindMessageIdsOfAuthorInput,
+): Promise<string[]> {
+  const { authorId, limit } = validate(findMessageIdsOfAuthorInputSchema, input);
+  return findMessageIdsByAuthor(db, authorId, limit);
+}
+
+/**
  * Removes messages.
  *
  * @param db The connection.
@@ -242,4 +315,19 @@ export async function getMessageWithDeletion(
  */
 export async function getMessageCount(db: Prisma.TransactionClient): Promise<number> {
   return countMessages(db);
+}
+
+/**
+ * Says how many messages someone wrote that are stored.
+ *
+ * @param db The connection.
+ * @param input Who, and in which server if not in all.
+ * @returns The number of messages.
+ */
+export async function getMessageCountOfAuthor(
+  db: Prisma.TransactionClient,
+  input: CountMessagesOfAuthorInput,
+): Promise<number> {
+  const { authorId, guildId } = validate(countMessagesOfAuthorInputSchema, input);
+  return countMessagesByAuthor(db, authorId, guildId);
 }

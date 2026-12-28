@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { SeyfertError, type UsingClient } from 'seyfert';
+import { ApplicationCommandType, SeyfertError, type UsingClient } from 'seyfert';
+import { z } from 'zod';
 import { type SerialQueue, serialQueue } from '../serialQueue';
 import type { CommandRegistrationStore } from '../storage/commandRegistrationStore';
 import { inviteUrl } from './invite';
@@ -25,9 +26,24 @@ export interface CommandRegistrarOptions {
   store: CommandRegistrationStore;
 }
 
-/** How a log line lists commands. */
-function listed(commands: readonly { name: string }[]): string {
-  return commands.map((command): string => `/${command.name}`).join(' ');
+/** A command as it is registered. */
+interface Registered {
+  /** Its name. */
+  name: string;
+  /** Whether people type it or find it in the menu of a message or a person. */
+  type: ApplicationCommandType;
+}
+
+/** What is read of Discord's list of a server's commands. */
+const heldSchema = z.array(z.object({ id: z.string().regex(/^\d+$/), name: z.string(), type: z.number() }));
+
+/** How a log line lists commands. An entry of a menu is not typed, so it has no slash. */
+function listed(commands: readonly Registered[]): string {
+  return commands
+    .map(({ name, type }: Registered): string =>
+      type === ApplicationCommandType.Message || type === ApplicationCommandType.User ? name : `/${name}`,
+    )
+    .join(', ');
 }
 
 /**
@@ -41,6 +57,8 @@ function listed(commands: readonly { name: string }[]): string {
 export class CommandRegistrar {
   /** One upload at a time, so that nothing is sent twice. */
   private readonly inTurn: SerialQueue = serialQueue();
+  /** The ids Discord gave the commands people type, by name, for each server. */
+  private readonly ids = new Map<string, ReadonlyMap<string, string>>();
 
   /**
    * @param options Discord and the store.
@@ -51,15 +69,29 @@ export class CommandRegistrar {
   ) {}
 
   /**
+   * Writes a command so that people can click it in Discord, which then has it ready to send.
+   *
+   * @param guildId The server it is shown in; undefined outside of one.
+   * @param command Its name, with that of its part: `remind me`.
+   * @returns The command as Discord shows it, or its plain name while its id is not known.
+   */
+  mention(guildId: string | undefined, command: string): string {
+    const [name = ''] = command.split(' ');
+    const id = guildId === undefined ? undefined : this.ids.get(guildId)?.get(name);
+    return id === undefined ? `/${command}` : `</${command}:${id}>`;
+  }
+
+  /**
    * Gives a server the commands, unless it has them. A failure is logged and tried again at the next start.
    *
    * @param guild The server.
-   * @returns Once it is done.
+   * @returns Whether the bot is new there and the commands are there for the first time. That is so once for each time
+   *   it joins, however often the server is named.
    */
-  async register({ id, name, joinedAt }: JoinedGuild): Promise<void> {
+  register({ id, name, joinedAt }: JoinedGuild): Promise<boolean> {
     const { client, store } = this.options;
     const server = `server "${name}" (${id})`;
-    await this.inTurn(async (): Promise<void> => {
+    return this.inTurn(async (): Promise<boolean> => {
       // In the order of their names: that of the files they are loaded from says nothing.
       const body = client.commands.values
         .map((command) => command.toJSON())
@@ -71,19 +103,24 @@ export class CommandRegistrar {
         const had = await store.ofGuild(id);
         if (had?.digest === digest && had.joinedAt === joinedAt) {
           // The record says what was sent, not what Discord still has.
-          const held = new Set((await commands.get()).map((command): string => command.name));
+          const answer = await commands.get();
+          this.remember(id, answer);
+          const held = new Set(answer.map((command): string => command.name));
           const missing = body.filter((command): boolean => !held.has(command.name));
           if (!missing.length) {
             client.logger.info(`Already registered in ${server}: ${listed(body)}`);
-            return;
+            return false;
           }
           client.logger.warn(`Discord no longer has ${listed(missing)} in ${server}; registering again.`);
         }
-        await commands.put({ body });
+        const answer = await commands.put({ body });
         await store.save({ guildId: id, digest, joinedAt });
+        this.remember(id, answer);
         client.logger.info(`Registered in ${server}: ${listed(body)}`);
+        return had?.joinedAt !== joinedAt;
       } catch (error) {
         this.report(server, listed(body), error);
+        return false;
       }
     });
   }
@@ -106,6 +143,19 @@ export class CommandRegistrar {
         client.logger.error('Could not remove the globally registered commands, so some may show twice:', error);
       }
     });
+  }
+
+  /** Keeps the ids of the commands people type. Entries of menus cannot be mentioned, and may have the same names. */
+  private remember(guildId: string, answer: unknown): void {
+    const { success, data } = heldSchema.safeParse(answer);
+    if (!success) {
+      this.options.client.logger.warn(
+        `Could not read the ids of the commands in server ${guildId}, so they cannot be clicked in /help.`,
+      );
+      return;
+    }
+    const typed = data.filter(({ type }): boolean => type === ApplicationCommandType.ChatInput);
+    this.ids.set(guildId, new Map(typed.map(({ name, id }): [string, string] => [name, id])));
   }
 
   /** Logs why a server did not get the commands, saying what to do where that is known. */

@@ -2,6 +2,7 @@
 export { default as botReady } from './botReady';
 export { default as channelDelete } from './channelDelete';
 export { default as guildCreate } from './guildCreate';
+export { default as guildRoleDelete } from './guildRoleDelete';
 export { default as messageCreate } from './messageCreate';
 export { default as messageDelete } from './messageDelete';
 export { default as messageDeleteBulk } from './messageDeleteBulk';

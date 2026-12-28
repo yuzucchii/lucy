@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Refusal } from '../src/refusal';
 import { ALICE, BOB, OWNER, setup, STRANGER, type TestWorld } from './fakeDiscord';
 import { type Behaviour, type FakeAgent, fakeAgent, ITSELF, OTHER, request } from './fakeReplyAgent';
+import { PATIENCE_MS } from './helpers';
 
 const ID = '01PERMAAAAAAAAAAAAAAAAAAAA';
 const ALLOW = `approval:allow:${ID}`;
@@ -173,7 +174,7 @@ describe('allowing what the agent asks for with a button', () => {
     world = await setup({ replyAgent: agent.options });
 
     const asked = world.post('run the tests', { author: OWNER, mention: true });
-    await vi.waitFor(() => expect(buttonsOf(notice())).toEqual([ALLOW, DENY]));
+    await vi.waitFor(() => expect(buttonsOf(notice())).toEqual([ALLOW, DENY]), PATIENCE_MS);
     await press(OWNER, ALLOW);
     await asked;
 

@@ -9,6 +9,10 @@ export interface FakeMcpOptions {
   name?: string;
   /** When set, every request is answered with a redirect there. */
   redirect?: string;
+  /** What it leaves out of its answer when a session is ended: everything, or the end of the body. */
+  goodbyeWithout?: 'answer' | 'end';
+  /** Waited for before a list of tools is sent, which is by then made up. */
+  beforeList?: () => Promise<void>;
 }
 
 /** One HTTP request the fake server got. */
@@ -27,6 +31,8 @@ export interface FakeMcpServer {
   url: string;
   /** Every request, in order. */
   requests: FakeMcpRequest[];
+  /** Says which of its tools it lists from now on; all of them before. */
+  offers: (tools: readonly string[]) => void;
   /** Stops it. */
   close: () => Promise<void>;
 }
@@ -49,11 +55,18 @@ const TOOLS: Record<string, string> = {
 /**
  * Starts a fake MCP server on a free port of this machine.
  *
- * @param options The token, the name and whether it redirects.
+ * @param options The token, the name, and what it does otherwise than a server should.
  * @returns The server.
  */
-export async function fakeMcpServer({ token, name = 'malachite', redirect }: FakeMcpOptions = {}): Promise<FakeMcpServer> {
+export async function fakeMcpServer({
+  token,
+  name = 'malachite',
+  redirect,
+  goodbyeWithout,
+  beforeList,
+}: FakeMcpOptions = {}): Promise<FakeMcpServer> {
   const requests: FakeMcpRequest[] = [];
+  let offered: readonly string[] = Object.keys(TOOLS);
 
   const reply = (response: ServerResponse, id: string | number, result: object): void => {
     response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'session-1' });
@@ -75,7 +88,10 @@ export async function fakeMcpServer({ token, name = 'malachite', redirect }: Fak
     } else if (token && request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
     } else if (request.method === 'DELETE') {
-      response.writeHead(200).end();
+      if (goodbyeWithout === 'answer') return;
+      response.writeHead(200);
+      if (goodbyeWithout === 'end') response.write('one moment');
+      else response.end();
     } else if (!message) {
       // No stream from the server to the client.
       response.writeHead(405).end();
@@ -90,11 +106,12 @@ export async function fakeMcpServer({ token, name = 'malachite', redirect }: Fak
         },
       });
     } else if (message.method === 'tools/list') {
-      const tools = Object.keys(TOOLS).map((tool: string) => ({
+      const tools = offered.map((tool: string) => ({
         name: tool,
         description: `Does ${tool}.`,
         inputSchema: { type: 'object' },
       }));
+      await beforeList?.();
       reply(response, message.id, { result: { tools } });
     } else if (message.method === 'tools/call') {
       const text = TOOLS[message.params?.name ?? ''] ?? '';
@@ -118,6 +135,9 @@ export async function fakeMcpServer({ token, name = 'malachite', redirect }: Fak
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     requests,
+    offers: (tools: readonly string[]): void => {
+      offered = tools;
+    },
     close: (): Promise<void> =>
       new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
         server.closeAllConnections();

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import type { SearchHit } from '../src/search/messageSearch';
+import type { SearchHit, SearchRequest } from '../src/search/messageSearch';
+import { findByName } from '../src/search/names';
 import { GENERAL, GUILD, id, type MemoryStore, memoryStore, message, STAFF } from './helpers';
 
 const DEPLOY = 'The deployment schedule moved: we ship the new dashboard on Friday at 5pm.';
@@ -83,6 +84,47 @@ describe('fuzzy search', () => {
     expect((await first('relese notes'))?.message.id).toBe(id(12));
   });
 
+  describe('with filters', () => {
+    const DAVE = '800000000000000004';
+    const search = async (query: string, filter: Partial<SearchRequest>, limit: number = 5): Promise<string[]> => {
+      const hits = await db.search.search({ guildId: GUILD, channelIds: [GENERAL], query, limit, ...filter });
+      return hits.map((hit: SearchHit): string => hit.message.content);
+    };
+
+    test('finds what someone wrote behind thousands of newer and better matches of others', async () => {
+      await db.store.upsert([message(60, 'maybe pizza, maybe not, who can say', { authorId: DAVE, authorName: 'Dave' })]);
+      await db.store.upsert(
+        Array.from({ length: 2_000 }, (_: unknown, i: number) => message(1_000 + i, 'pizza tonight')),
+      );
+      expect(await search('pizza tonight', {})).not.toContain('maybe pizza, maybe not, who can say');
+      expect(await search('piza tonight', { authorIds: [DAVE] })).toEqual(['maybe pizza, maybe not, who can say']);
+      expect(await search('pizza', { beforeId: id(100) })).toHaveLength(2);
+    });
+
+    test('ranks what someone wrote as without the filter, whether they wrote little or much', async () => {
+      const best = 'umbrella and lantern and compass';
+      for (const [many, author] of [[3, DAVE], [1_200, '800000000000000005']] as const) {
+        const from = many * 10;
+        await db.store.upsert([
+          message(from, best, { authorId: author }),
+          ...Array.from({ length: many }, (_: unknown, i: number) =>
+            message(from + 1 + i, `${['umbrella', 'lantern', 'compass'][i % 3]} ${i}`, { authorId: author }),
+          ),
+        ]);
+        expect((await search('umbrella lantern compass', { authorIds: [author] }))[0]).toBe(best);
+      }
+    });
+
+    test('keeps to the messages between two others, and to people', async () => {
+      expect(await search('update', { afterId: id(110), beforeId: id(113) })).toEqual([
+        'routine status update number 12',
+        'routine status update number 11',
+      ]);
+      expect(await search('update', { authorIds: [DAVE] })).toEqual([]);
+      expect(await search('update', { authorIds: [] })).toEqual([]);
+    });
+  });
+
   describe('scoping', () => {
     beforeEach(async () => {
       await db.store.upsert([
@@ -113,5 +155,34 @@ describe('fuzzy search', () => {
       });
       expect(hits).toEqual([]);
     });
+  });
+});
+
+describe('finding someone by name', () => {
+  const find = (typed: string, ...names: (string | readonly string[])[]): (string | readonly string[])[] =>
+    findByName(typed, names, (name: string | readonly string[]): readonly string[] => [name].flat());
+
+  test('takes any capitals, accents and fancy letters', () => {
+    expect(find('ZOE', 'Zoë', 'Zora')).toEqual(['Zoë']);
+    expect(find('bob', '𝓑𝓸𝓫', 'Rob')).toEqual(['𝓑𝓸𝓫']);
+  });
+
+  test('leaves out signs, and takes the beginning of a word, when nothing fits better', () => {
+    expect(find('wifi help', '💬wifi-help', 'wifi')).toEqual(['💬wifi-help']);
+    expect(find('smi', 'Bob Smith', 'Blacksmith')).toEqual(['Bob Smith']);
+    expect(find('bob', 'Bob Smith', 'bob')).toEqual(['bob']);
+    expect(find('bob', 'Bob Smith', '~bob~')).toEqual(['~bob~']);
+  });
+
+  test('gives all that fit equally well, each once', () => {
+    expect(find('sam', 'Sam', 'sam', 'Samuel')).toEqual(['Sam', 'sam']);
+    expect(find('sam', ['Sam', 'sam'], ['Max', 'Sam'])).toEqual([['Sam', 'sam'], ['Max', 'Sam']]);
+  });
+
+  test('finds a name of signs alone only by itself, and nothing for no name', () => {
+    expect(find('🎉', '🎉', '🎈', 'bob')).toEqual(['🎉']);
+    expect(find('🎉', '🎈', 'bob')).toEqual([]);
+    expect(find(' ', '🎈', ' ', '')).toEqual([]);
+    expect(find('bob')).toEqual([]);
   });
 });

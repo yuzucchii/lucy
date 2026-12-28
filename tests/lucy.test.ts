@@ -6,7 +6,6 @@ import { PermissionFlagsBits } from 'seyfert';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import { openDatabase } from '../src/database';
-import type { ChatMessage, CompletionOptions, ModelReply } from '../src/llm/gateway';
 import { getProfileCursorCount } from '../src/models/profileCursor';
 import type { Detail } from '../src/profiles/detail';
 import { ALICE, BOB, BOT, type Material, OWNER, setup, STRANGER, type TestWorld } from './fakeDiscord';
@@ -67,6 +66,12 @@ describe('/init', () => {
     world = await setup({ botPermissions });
   };
   const made = (): number => world.bot.restCalls(Routes.createChannel).length;
+  /** What the bot has said since `/init` had it introduce itself, which is the first thing it says. */
+  const saidSince = (): string[] => {
+    const [first, ...since] = world.sent().map(({ content }) => content);
+    expect(first).toContain("Hi, I'm helper.");
+    return since;
+  };
   const viewers = (channel: Channel): string[] =>
     channel.permission_overwrites
       .filter(({ allow }) => (BigInt(allow) & VIEW) !== 0n)
@@ -115,7 +120,7 @@ describe('/init', () => {
     expect(answer).toContain(`<#${first.id}> is there already`);
     expect(made()).toBe(1);
     await world.post('still here?', { channelId: first.id });
-    expect(world.sent()).toHaveLength(1);
+    expect(saidSince()).toHaveLength(1);
   });
 
   test('makes a deleted channel anew', async () => {
@@ -147,12 +152,12 @@ describe('/init', () => {
 
     await world.post('hi', { channelId: lucy.id });
     await world.post('hi', { channelId: lucy.id, author: OWNER });
-    expect(world.sent().map((message) => message.content)).toEqual(['Hello.', 'Hello.']);
+    expect(saidSince()).toEqual(['Hello.', 'Hello.']);
 
     await world.post('hi');
-    expect(world.sent()).toHaveLength(2);
+    expect(saidSince()).toHaveLength(2);
     await world.post('hi', { mention: true });
-    expect(world.sent()).toHaveLength(3);
+    expect(saidSince()).toHaveLength(3);
   });
 
   test('takes no channel for its own because it is called lucy', async () => {
@@ -161,7 +166,7 @@ describe('/init', () => {
 
     expect((await init(world)).id).not.toBe(other.id);
     await world.post('hi', { channelId: other.id });
-    expect(world.sent()).toEqual([]);
+    expect(saidSince()).toEqual([]);
   });
 
   test('gives no answer to unlisted people, bots, webhooks or notes of Discord', async () => {
@@ -173,65 +178,53 @@ describe('/init', () => {
     // Discord's note that somebody pinned something.
     await deliver(lucy.id, { id: id(1001), type: 6 });
 
-    expect(world.sent()).toEqual([]);
+    expect(saidSince()).toEqual([]);
     expect(world.model.requests).toEqual([]);
   });
 
-  test('gives one answer at a time, and none to whoever lost access while waiting', async () => {
+  test('gives each person one answer at a time, and none to whoever lost access while waiting', async () => {
     const lucy = await init(world);
-    let release: () => void = (): void => undefined;
-    const held = new Promise<void>((done: () => void): void => {
-      release = done;
-    });
-    const gateway = world.services.model;
-    const { complete } = gateway;
-    const asked = vi
-      .spyOn(gateway, 'complete')
-      .mockImplementation(async (messages: ChatMessage[], options?: CompletionOptions): Promise<ModelReply> => {
-        await held;
-        return complete(messages, options);
-      });
-    const queued = vi.spyOn(world.services.lucy, 'oneAtATime');
+    const held = world.model.hold();
+    const queued = vi.spyOn(world.services.lucy.turns, 'take');
 
-    const first = world.post('one', { channelId: lucy.id });
-    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    const first = world.post('one', { channelId: lucy.id, author: BOB });
+    await held.reached;
+    const others = world.post('and me?', { channelId: lucy.id });
+    await vi.waitFor(() => expect(world.model.requests).toHaveLength(2));
     const second = world.post('two', { channelId: lucy.id, author: BOB });
-    await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(2));
-    await world.services.access.remove(OWNER.id, BOB.id);
-    release();
-    await Promise.all([first, second]);
+    await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(3));
+    await world.services.access.remove(OWNER.id, { kind: 'user', id: BOB.id });
+    held.release();
+    await Promise.all([first, others, second]);
 
-    expect(world.sent()).toHaveLength(1);
-    expect(asked).toHaveBeenCalledTimes(1);
+    // The introduction replies to nobody, and the answer is Alice's.
+    expect(world.shown(lucy.id).map(({ replyTo }) => replyTo)).toEqual([undefined, await others]);
+    expect(world.model.requests).toHaveLength(2);
   });
 
-  test('queues what one channel is asked, and no other channel behind it', async () => {
-    const order: string[] = [];
-    let release: () => void = (): void => undefined;
-    const held = new Promise<void>((done: () => void): void => {
-      release = done;
-    });
-    const note =
-      (name: string, wait?: Promise<void>): (() => Promise<void>) =>
-      async (): Promise<void> => {
-        await wait;
-        order.push(name);
-      };
+  test('queues what a person asks in the channel, and nothing they ask elsewhere behind it', async () => {
+    const lucy = await init(world);
+    world.model.state.answer = 'Hello.';
+    const held = world.model.hold('Hello.');
 
-    const first = world.services.lucy.oneAtATime('1', note('first', held));
-    const second = world.services.lucy.oneAtATime('1', note('second'));
-    await world.services.lucy.oneAtATime('2', note('other'));
-    expect(order).toEqual(['other']);
-    release();
-    await Promise.all([first, second]);
+    const first = world.post('one', { channelId: lucy.id });
+    await held.reached;
+    const secondId = '1400000000000000002';
+    const second = world.post('two', { channelId: lucy.id, id: secondId });
+    await vi.waitFor(() => expect(world.reactions(secondId)).toEqual(['⏳']));
+    const elsewhere = world.post('three', { mention: true });
+    await vi.waitFor(() => expect(world.model.requests).toHaveLength(2));
+    expect(world.model.prompts[1]).toMatch(/three$/);
+    held.release();
+    await Promise.all([first, second, elsewhere]);
 
-    expect(order).toEqual(['other', 'first', 'second']);
+    expect(world.model.prompts[2]).toMatch(/two$/);
   });
 
   test('says when who sees the channel cannot be changed', async () => {
     const lucy = await init(world);
 
-    const added = await slash(world, OWNER, 'access', { user: STRANGER, level: 'member' }, 'add');
+    const added = await slash(world, OWNER, 'access', { who: STRANGER, level: 'member' }, 'add');
 
     expect(added).toContain(`Who can see <#${lucy.id}> has not changed`);
     expect(await slash(world, OWNER, 'init')).toContain('Manage Roles');
@@ -244,9 +237,9 @@ describe('/init', () => {
     const seen = async (): Promise<string[]> =>
       viewers((await channels(world)).find((channel: Channel): boolean => channel.id === lucy.id) ?? lucy);
 
-    await slash(world, OWNER, 'access', { user: STRANGER, level: 'member' }, 'add');
+    await slash(world, OWNER, 'access', { who: STRANGER, level: 'member' }, 'add');
     expect(await seen()).toContain(STRANGER.id);
-    await slash(world, OWNER, 'access', { user: STRANGER }, 'remove');
+    await slash(world, OWNER, 'access', { who: STRANGER }, 'remove');
     expect(await seen()).not.toContain(STRANGER.id);
   });
 });

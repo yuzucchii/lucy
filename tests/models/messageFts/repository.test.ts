@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type Database, openDatabase } from '../../../src/database';
 import type { Prisma } from '../../../src/generated/prisma/client';
+import type { MessageMatchFilter } from '../../../src/models/messageFts/dto';
 import { toMessageFts } from '../../../src/models/messageFts/mapper';
 import {
   countMessageFts,
@@ -64,6 +65,24 @@ describe('messageFts repository', () => {
       '1234567890123456790',
     ]);
     expect(await database.run((db: Prisma.TransactionClient) => matchMessageIds(db, 'lighthouse', '100', [], 10))).toEqual([]);
+  });
+
+  test('matchMessageIds keeps to the authors and the stretch of ids, before the limit counts', async () => {
+    await database.run((db: Prisma.TransactionClient) =>
+      db.messages.create({ data: { ...messageRow(2n, 'lighthouse of old'), author_id: '301' } }),
+    );
+    const match = (filter: MessageMatchFilter, limit: number = 1): Promise<string[]> =>
+      database.run((db: Prisma.TransactionClient) =>
+        matchMessageIds(db, 'lighthouse', '100', ['200', '201'], limit, filter),
+      );
+    expect(await match({ authorIds: ['301'] })).toEqual(['2']);
+    expect(await match({ authorIds: ['301', '300'] }, 2)).toEqual(['1234567890123456790', '1234567890123456789']);
+    expect(await match({ authorIds: [] })).toEqual([]);
+    expect(await match({ beforeId: '3' })).toEqual(['2']);
+    expect(await match({ beforeId: '1234567890123456790' })).toEqual(['1234567890123456789']);
+    expect(await match({ afterId: '3' }, 9)).toEqual(['1234567890123456790', '1234567890123456789']);
+    expect(await match({ afterId: '2', beforeId: '1234567890123456789' }, 9)).toEqual(['3']);
+    expect(await match({ authorIds: ['301'], afterId: '2' })).toEqual([]);
   });
 
   test('countMessageFtsMatches counts up to the cap', async () => {

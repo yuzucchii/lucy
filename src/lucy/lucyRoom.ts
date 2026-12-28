@@ -1,5 +1,5 @@
 import { ChannelType, PermissionFlagsBits, type UsingClient } from 'seyfert';
-import type { AccessList } from '../access';
+import type { AccessAudience, AccessList } from '../access';
 import {
   keepAllPrivate,
   keepPrivate,
@@ -13,6 +13,9 @@ import {
 import type { LucyChannel } from '../models/lucyChannel';
 import { type SerialQueue, serialQueue } from '../serialQueue';
 import type { LucyChannelStore } from '../storage/lucyChannelStore';
+import type { AskedInTurn } from './inTurn';
+import { JoinedQuestions } from './joinedQuestions';
+import { Turns } from './turns';
 
 /** The name `/init` gives the channel. The channel is known by its id from then on. */
 export const LUCY_CHANNEL = 'lucy';
@@ -57,10 +60,12 @@ export interface InitReport {
  * `lucy` is like any other. Nothing here ever deletes a channel.
  */
 export class LucyRoom {
+  /** The turns in which each person is answered. */
+  readonly turns = new Turns<AskedInTurn>();
+  /** Which messages were answered as one question, for when that is tried again. */
+  readonly joined = new JoinedQuestions();
   /** Making and securing take their turn, so that nothing is made twice. */
   private readonly inTurn: SerialQueue = serialQueue();
-  /** The queues that answers come from one at a time. */
-  private readonly answering = new Map<string, SerialQueue>();
 
   /**
    * @param options Discord, the store and the access list.
@@ -81,16 +86,13 @@ export class LucyRoom {
   }
 
   /**
-   * Runs what answers a message of the channel once what waits in the same turn before it is answered.
+   * Finds the channel of a server in which the bot answers without a mention.
    *
-   * @param turn Names what waits for each other: the channel, or a part of it that is answered apart.
-   * @param answer What answers.
-   * @returns Once it has run.
+   * @param guildId The server.
+   * @returns The id of the channel, or undefined where `/init` was not used.
    */
-  async oneAtATime(turn: string, answer: () => Promise<void>): Promise<void> {
-    let queue = this.answering.get(turn);
-    if (!queue) this.answering.set(turn, (queue = serialQueue()));
-    await queue(answer);
+  async channelIn(guildId: string): Promise<string | undefined> {
+    return (await this.options.store.ofGuild(guildId))?.channelId;
   }
 
   /**
@@ -102,9 +104,9 @@ export class LucyRoom {
    */
   async init(userId: string, guildId: string): Promise<InitReport> {
     const { client, store, access } = this.options;
-    access.require(userId, 'owner');
+    access.requireOwner(userId);
     return this.inTurn(async (): Promise<InitReport> => {
-      const server = await viewServer(client, guildId, access.holders('member'));
+      const server = await viewServer(client, guildId, access.audience(guildId, 'chat'));
       requirePermissions(server.held, NEEDED);
       const stored = await store.ofGuild(guildId);
       const kept = server.channels.find(
@@ -126,8 +128,8 @@ export class LucyRoom {
   }
 
   /**
-   * Puts the permissions of every server's channel right, after the list of people changed or while the bot was down.
-   * Changing them takes Manage Roles, which the bot is not asked to have.
+   * Puts the permissions of every server's channel right, for what changed on the list, also while the bot was down.
+   * Changing them takes Manage Roles, which a host may have kept from the bot.
    *
    * @returns The channels that are not as they should be and stay so.
    */
@@ -135,7 +137,8 @@ export class LucyRoom {
     return this.inTurn(async (): Promise<string[]> => {
       const { client, store, access } = this.options;
       const channels: LucyChannel[] = await store.all();
-      return keepAllPrivate(client, channels, access.holders('member'), BOT_ALSO);
+      const allowedIn = (guildId: string): AccessAudience => access.audience(guildId, 'chat');
+      return keepAllPrivate(client, channels, allowedIn, BOT_ALSO);
     });
   }
 
@@ -146,7 +149,6 @@ export class LucyRoom {
    * @returns Once it is forgotten.
    */
   async forget(channelId: string): Promise<void> {
-    this.answering.delete(channelId);
     await this.options.store.remove(channelId);
   }
 

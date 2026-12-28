@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Lucy, a small light">
+  <title>Lucy, a small light</title>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFA92E"/><stop offset=".55" stop-color="#FFB938"/><stop offset="1" stop-color="#FFC24D"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD36B"/><stop offset=".45" stop-color="#FFE7A3"/><stop offset="1" stop-color="#FFF6DE"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#FFE9A8" stop-opacity=".60"/><stop offset=".55" stop-color="#FFE08A" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#FFE08A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(256 256) scale(1.45) translate(-256 -246)"><path fill="url(#body)" d="M256 410C182 410 126 358 126 288C126 222 178 194 210 148C226 124 232 98 258 82C267 77 275 83 274 92C271 118 289 138 312 162C350 201 386 232 386 288C386 358 330 410 256 410Z"/>
+  <path fill="url(#inner)" d="M256 394C202 394 160 354 160 304C160 258 196 236 222 204C234 189 240 172 254 160C261 154 269 159 269 167C269 186 282 202 298 220C324 248 352 266 352 304C352 354 310 394 256 394Z"/>
+  <g class="eyes" fill="#2B2110"><ellipse cx="212" cy="298" rx="16" ry="23"/><ellipse cx="300" cy="298" rx="16" ry="23"/></g>
+  <g class="eyes" fill="#fff"><circle cx="218" cy="289" r="6"/><circle cx="306" cy="289" r="6"/></g>
+  <path d="M236 335Q256 353 276 335" fill="none" stroke="#2B2110" stroke-width="8.5" stroke-linecap="round"/>
+  <g fill="#FF9552" opacity=".45"><ellipse cx="184" cy="336" rx="16" ry="10"/><ellipse cx="328" cy="336" rx="16" ry="10"/></g></g>
+</svg>

@@ -1,17 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type Database, openDatabase } from '../../../src/database';
 import type { Prisma } from '../../../src/generated/prisma/client';
-import type { Message } from '../../../src/models/message/domain';
+import type { Message, MessageAuthorName } from '../../../src/models/message/domain';
+import type { ListMessagesInput } from '../../../src/models/message/dto';
 import { MessageNotFoundError, MessageValidationError } from '../../../src/models/message/errors';
 import {
   getMessage,
+  getMessageAuthorNames,
   getMessageCount,
+  getMessageCountOfAuthor,
+  getMessageIdsOfAuthor,
+  getMessagesAround,
   getMessagesByIds,
   getMessageWithChannel,
   getMessageWithDeletion,
   getMessageWithDocsize,
   getMessageWithFts,
   getRecentMessages,
+  listMessages,
   removeChannelMessages,
   removeMessages,
   requireMessage,
@@ -108,6 +114,65 @@ describe('message service', () => {
     await expect(
       database.run((db: Prisma.TransactionClient) => getRecentMessages(db, { channelId, limit: 0 })),
     ).rejects.toThrow(MessageValidationError);
+  });
+
+  test('getMessagesAround returns nothing around a message that is not stored', async () => {
+    const around = (id: string, before: number): Promise<Message[]> =>
+      database.run((db: Prisma.TransactionClient) => getMessagesAround(db, { id, before, after: 1 }));
+    expect(await around(FIRST, 1)).toEqual([makeMessage()]);
+    expect(await around(MISSING, 1)).toEqual([]);
+    await expect(around(FIRST, -1)).rejects.toThrow(MessageValidationError);
+    await expect(around('x', 1)).rejects.toThrow(MessageValidationError);
+  });
+
+  test('listMessages validates every filter', async () => {
+    const list = (filter: Partial<ListMessagesInput>): Promise<Message[]> =>
+      database.run((db: Prisma.TransactionClient) =>
+        listMessages(db, { channelIds: [makeMessage().channelId], limit: 5, ...filter }),
+      );
+    expect(await list({})).toEqual([makeMessage()]);
+    expect(await list({ authorIds: [makeMessage().authorId], afterId: '0', beforeId: MISSING })).toEqual([makeMessage()]);
+    for (const bad of [
+      { channelIds: ['x'] },
+      { authorIds: [''] },
+      { afterId: '-1' },
+      { beforeId: TOO_LARGE },
+      { excludeIds: ['x'] },
+      { limit: 0 },
+    ]) {
+      await expect(list(bad)).rejects.toThrow(MessageValidationError);
+    }
+  });
+
+  test('getMessageAuthorNames lists the authors and validates the channels', async () => {
+    const { authorId, authorName, channelId } = makeMessage();
+    const names = (channelIds: string[]): Promise<MessageAuthorName[]> =>
+      database.run((db: Prisma.TransactionClient) => getMessageAuthorNames(db, { channelIds }));
+    expect(await names([channelId])).toEqual([{ authorId, authorName, latestId: FIRST }]);
+    await expect(names(['x'])).rejects.toThrow(MessageValidationError);
+  });
+
+  test('getMessageIdsOfAuthor lists the messages and validates the author and the limit', async () => {
+    const { authorId } = makeMessage();
+    const ids = (author: string, limit: number): Promise<string[]> =>
+      database.run((db: Prisma.TransactionClient) => getMessageIdsOfAuthor(db, { authorId: author, limit }));
+    expect(await ids(authorId, 5)).toEqual([FIRST]);
+    expect(await ids('800000000000000009', 5)).toEqual([]);
+    await expect(ids('alice', 5)).rejects.toThrow(MessageValidationError);
+    await expect(ids(authorId, 0)).rejects.toThrow(MessageValidationError);
+  });
+
+  test('getMessageCountOfAuthor counts the messages and validates the author and the server', async () => {
+    const { authorId, guildId } = makeMessage();
+    const count = (author: string, inGuild?: string): Promise<number> =>
+      database.run((db: Prisma.TransactionClient) =>
+        getMessageCountOfAuthor(db, { authorId: author, guildId: inGuild }),
+      );
+    expect(await count(authorId)).toBe(1);
+    expect(await count(authorId, guildId)).toBe(1);
+    expect(await count(authorId, MISSING)).toBe(0);
+    await expect(count('alice')).rejects.toThrow(MessageValidationError);
+    await expect(count(authorId, 'home')).rejects.toThrow(MessageValidationError);
   });
 
   test('removeMessages removes by id', async () => {

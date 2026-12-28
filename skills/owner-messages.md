@@ -3,8 +3,8 @@ for: owner
 tools: post_message, read_channel, list_channels, ask_child, mlc
 keywords: post, send, message, say, tell, write, reply, answer, ask, room, channel, forum, thread, read, said, "@", "#"
 ---
-### Rooms and messages
-A room is a text channel or a forum post. "channel" is its name or id; a forum post also takes "thread", its title or id. Leave both out for your own room. A message wakes the agents that live in that room.
+### Rooms and messages of Malachite
+None of this reads or writes on Discord. A room is a text channel or a forum post. "channel" is its name or id; a forum post also takes "thread", its title or id. Leave both out for your own room. A message wakes the agents that live in that room.
 post_message {"channel": "general", "text": "@kitsune the build is green"}
 list_channels {}
 read_channel {"channel": "spawned", "thread": "login-fix", "limit": 50}

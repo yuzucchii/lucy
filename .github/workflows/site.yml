@@ -1,0 +1,58 @@
+# Publishes site/index.html with GitHub Pages, only when somebody starts it by hand (Actions, Site, Run workflow).
+# Before the first time, choose "GitHub Actions" as the source under Settings, Pages.
+name: Site
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site
+
+jobs:
+  build:
+    name: Page
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v6
+        id: pages
+      # In a checkout the links of the page lead to the files around it. Published, it stands alone, so they lead to the
+      # repository this runs in. A link in a form that is not known here stops the run instead of leading nowhere.
+      - name: Lead the links to the repository
+        env:
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+          PAGE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          mkdir _site
+          cp assets/social.png _site/social.png
+          sed \
+            -e "s|content=\"\.\./assets/social\.png\"|content=\"$PAGE/social.png\"|" \
+            -e "s|href=\"\.\./|href=\"$REPOSITORY/blob/HEAD/|g" \
+            -e "s|&lt;address of this repository&gt;|$REPOSITORY|" \
+            site/index.html > _site/index.html
+          if grep -F -n '../' _site/index.html; then exit 1; fi
+      - uses: actions/upload-pages-artifact@v5
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: publish

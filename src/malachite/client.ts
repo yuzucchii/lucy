@@ -2,6 +2,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { z } from 'zod';
 import { Refusal } from '../refusal';
+import { type Remembered, remembered } from '../remembered';
+import { untilStopped } from '../tools/untilStopped';
 import { redactSecrets } from './redact';
 import {
   type AgentRoom,
@@ -25,6 +27,8 @@ export class MalachiteError extends Refusal {
 export type MalachiteOptions = (LocalServer | RemoteServer) & {
   /** The bot's own keys. They are blanked out of everything a tool gives back. */
   secrets?: readonly string[];
+  /** The clock the age of the remembered tools is told by, in milliseconds; the system's when absent. */
+  now?: () => number;
 };
 
 /** `mlc mcp` on the bot's own machine: how to run it and as whom. */
@@ -103,12 +107,20 @@ const ASK_TOOLS = ['ask_child'] as const;
 /** What reading the rooms of started agents needs. */
 const ROOM_TOOLS = ['list_channels', 'read_channel'] as const;
 
+/**
+ * How long what Malachite can do is remembered: its tools, and the help of its command line. Both change only when
+ * Malachite is updated or set up differently.
+ */
+export const OFFER_MEMORY = { freshMs: 10 * 60_000, staleMs: 24 * 60 * 60_000 } as const;
+
 /** How Malachite names itself in the MCP handshake. */
 const SERVER_NAME = 'malachite';
 
 const TIMEOUT_MS = 60_000;
 /** Longer than the two minutes Malachite holds a call that waits for an approval there, so that its answer arrives. */
 const CALL_TIMEOUT_MS = 150_000;
+/** How long a server may take to end a session. The answer is there by then, and whoever asked waits for this too. */
+const GOODBYE_MS = 3_000;
 /** The most messages `read_channel` gives. */
 const ROOM_MESSAGES = 200;
 
@@ -132,21 +144,48 @@ function answerText({ text, isError }: ToolResult): string {
  * Which tools may run unasked is not decided here: `MalachiteGate` is the only caller.
  */
 export class Malachite {
+  /** The tools as a session last listed them. */
+  private readonly offered: Remembered<DiscoveredTool[]>;
+
   /**
    * @param options How to reach the server.
    */
   constructor(
     /** How to reach the server. */
     private readonly options: MalachiteOptions,
-  ) {}
+  ) {
+    this.offered = remembered(
+      (): Promise<DiscoveredTool[]> =>
+        this.session((_: Client, tools: DiscoveredTool[]): Promise<DiscoveredTool[]> => Promise.resolve(tools)),
+      {
+        ...OFFER_MEMORY,
+        now: options.now,
+        // A server that is still starting lists nothing yet, which the next question must not be told as well.
+        worthKeeping: (tools: DiscoveredTool[]): boolean => tools.length > 0,
+      },
+    );
+  }
 
   /**
-   * Lists the tools the server offers the bot's agent. Changes nothing.
+   * Lists the tools the server offers the bot's agent, for telling the model what there is. The list is remembered for
+   * a while ({@link OFFER_MEMORY}), unless it is empty, so it can name a tool that is gone: calling that one is refused,
+   * because every call goes by what the server lists at that moment. Changes nothing.
    *
-   * @returns The tools.
+   * @returns The tools, as a copy that is the caller's own.
    */
   async tools(): Promise<DiscoveredTool[]> {
-    return this.session((_: Client, tools: DiscoveredTool[]): Promise<DiscoveredTool[]> => Promise.resolve(tools));
+    return structuredClone(await this.offered.get());
+  }
+
+  /**
+   * Lists the tools in the background, so that the first question need not wait for them.
+   *
+   * @param onFailure Told why, in one line that is safe to log, when that fails, or later when a remembered list cannot
+   *   be renewed. It must not throw.
+   * @returns Nothing.
+   */
+  warm(onFailure: (line: string) => void): void {
+    this.offered.warm(onFailure);
   }
 
   /**
@@ -298,11 +337,11 @@ export class Malachite {
       if (client.getServerVersion()?.name !== SERVER_NAME) {
         throw new MalachiteError('The MCP server at the other end is not Malachite, so the bot uses none of its tools.');
       }
+      const remember = this.offered.ask();
       const listed = listedToolsSchema.parse((await client.listTools(undefined, { timeout: TIMEOUT_MS })).tools);
-      return await work(
-        client,
-        listed.filter((tool: DiscoveredTool): boolean => !WITHHELD_TOOLS.has(tool.name)),
-      );
+      const tools = listed.filter((tool: DiscoveredTool): boolean => !WITHHELD_TOOLS.has(tool.name));
+      remember(tools);
+      return await work(client, tools);
     } catch (cause) {
       if (cause instanceof MalachiteError) throw cause;
       throw new MalachiteError(
@@ -313,9 +352,11 @@ export class Malachite {
       );
     } finally {
       // A server that keeps sessions is told that this one is over. What the call gave stands either way, and the
-      // error could name the address, so only the fact is logged.
+      // error could name the address, so only the fact is logged. Closing the client ends a request still under way.
       if (transport instanceof StreamableHTTPClientTransport) {
-        await transport.terminateSession().catch((): void => console.warn('Could not end an MCP session.'));
+        await untilStopped(transport.terminateSession(), AbortSignal.timeout(GOODBYE_MS)).catch((): void =>
+          console.warn('Could not end an MCP session.'),
+        );
       }
       await client.close();
     }

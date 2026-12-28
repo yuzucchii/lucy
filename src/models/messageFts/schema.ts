@@ -23,6 +23,9 @@ export const searchMessageIdsInputSchema = z.strictObject({
   match,
   guildId: discordId,
   channelIds: z.array(discordId),
+  authorIds: z.array(discordId).optional(),
+  afterId: rowid.optional(),
+  beforeId: rowid.optional(),
   limit,
 });
 

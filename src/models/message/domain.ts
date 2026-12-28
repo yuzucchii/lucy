@@ -31,6 +31,16 @@ export type MessageDeletionRelation =
   | { readonly loaded: false }
   | { readonly loaded: true; readonly value: DeletedMessage | undefined };
 
+/** A name under which someone wrote stored messages. Whoever changed their name has several. */
+export interface MessageAuthorName {
+  /** The snowflake of the user or bot. */
+  readonly authorId: string;
+  /** How they were shown. */
+  readonly authorName: string;
+  /** The snowflake of the latest message they wrote under it. */
+  readonly latestId: string;
+}
+
 /** A stored Discord message. */
 export interface Message {
   /** The Discord snowflake, in decimal: it does not fit a JavaScript number. */

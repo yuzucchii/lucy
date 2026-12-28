@@ -6,9 +6,18 @@ export interface SearchMessageIdsInput {
   readonly guildId: string;
   /** The channels whose messages may be returned. */
   readonly channelIds: readonly string[];
+  /** Only messages of these people and bots; left out: of anybody. */
+  readonly authorIds?: readonly string[];
+  /** Only messages newer than this snowflake. */
+  readonly afterId?: string;
+  /** Only messages older than this snowflake. */
+  readonly beforeId?: string;
   /** The most ids to return. */
   readonly limit: number;
 }
+
+/** What else has to fit a full-text search, besides its words and channels. */
+export type MessageMatchFilter = Pick<SearchMessageIdsInput, 'authorIds' | 'afterId' | 'beforeId'>;
 
 /** A full-text query whose matches are counted. */
 export interface CountMessageMatchesInput {

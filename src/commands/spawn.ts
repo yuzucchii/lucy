@@ -23,13 +23,13 @@ const inputSchema = z.object({
 
 @Declare({
   name: 'spawn',
-  description: 'Owner and admins: start a Malachite agent with a task',
+  description: 'Start a Malachite agent with a task',
   contexts: ['Guild'],
   integrationTypes: ['GuildInstall'],
 })
 @Options(options)
-@Middlewares(['adminsOnly'])
-/** `/spawn`: the owner or an admin proposes a task for a new agent, to be confirmed with a button. */
+@Middlewares(['needsAgents'])
+/** `/spawn`: whoever may give agents work proposes a task for a new one, to be confirmed with a button. */
 export default class SpawnCommand extends Command {
   /**
    * @param ctx The invocation.

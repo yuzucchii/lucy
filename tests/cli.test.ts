@@ -314,7 +314,7 @@ describe('mlc from Discord', () => {
     }
 
     expect(fake.runs()).toEqual([]);
-    for (const request of world.model.requests) expect(request.options?.tools).toBeUndefined();
+    for (const request of world.model.requests) expect(world.malachiteTools(request)).toEqual([]);
   });
 
   test('gives the model the command line with the help of the program, and runs what only reads', async () => {
@@ -326,10 +326,12 @@ describe('mlc from Discord', () => {
     expect(world.sent().at(-1)?.content).toContain('fixing the login bug');
     expect(world.sent().at(-1)?.components ?? []).toEqual([]);
     const [first] = world.model.requests;
-    const offered = first?.options?.tools ?? [];
-    expect(offered.map((tool: ToolDefinition) => tool.name)).toEqual(['mlc']);
-    expect(offered[0]?.description).toContain('Post a message');
-    expect(first?.messages[0]?.content).toContain("the owner's Malachite command line");
+    expect(world.malachiteTools(first)).toEqual(['mlc']);
+    const { description } = first?.options?.tools?.find(({ name }: ToolDefinition) => name === 'mlc') ?? {};
+    expect(description).toContain('Post a message');
+    const guide = world.services.skills.find(({ name }) => name === 'owner-basics')?.text ?? expect.fail('no guide');
+    expect(guide).toContain('`mlc`');
+    expect(first?.messages[0]?.content).toContain(guide);
   });
 
   test('runs a changing command only after the owner confirms that exact command, once', async () => {
@@ -348,7 +350,7 @@ describe('mlc from Discord', () => {
     const result = await press(OWNER, shown.confirm);
     expect(fake.commands()).toEqual([['agent', 'mode', 'ag_1', 'full-auto']]);
     expect(result.edits.at(-1)?.content).toContain('> $ mlc agent mode ag_1 full-auto');
-    expect(result.followups.at(-1)?.content).toContain('done: agent mode ag_1 full-auto');
+    expect(world.shown(world.general.id).at(-1)?.content).toContain('done: agent mode ag_1 full-auto');
 
     expect((await press(OWNER, shown.confirm)).followups[0]?.content).toContain('already used');
     expect(fake.commands()).toHaveLength(1);
@@ -384,7 +386,10 @@ describe('mlc from Discord', () => {
       world.services.gate.read(OWNER.id, { tool: 'mlc', args: { args: words(line) } }),
     ).rejects.toThrow('terminal');
     await expect(
-      world.services.gate.proposeCall(OWNER.id, { tool: 'mlc', args: { args: words(line) } }, async () => []),
+      world.services.gate.proposeCall(OWNER.id, { tool: 'mlc', args: { args: words(line) } }, async () => ({
+        replies: [],
+        reactions: [],
+      })),
     ).rejects.toThrow('terminal');
   });
 
@@ -409,7 +414,7 @@ describe('when mlc cannot be run', () => {
     await world.post('what are the agents doing?', { author: OWNER, mention: true });
 
     expect(world.sent().at(-1)?.content).toBeTruthy();
-    expect(world.model.requests[0]?.options?.tools).toBeUndefined();
+    expect(world.malachiteTools(world.model.requests[0])).toEqual([]);
     expect(world.model.prompts[0]).toContain('MALACHITE_MLC_PATH');
     expect(world.model.prompts[0]).not.toContain('nowhere');
     await world.bot.close();
